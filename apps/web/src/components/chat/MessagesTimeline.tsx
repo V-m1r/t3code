@@ -97,7 +97,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
 } from "lucide-react";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Skeleton } from "../ui/skeleton";
 import { ExpandedImagePreview } from "./ExpandedImagePreview";
 import {
@@ -188,6 +188,9 @@ import {
 } from "./timelineViewport";
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
+import { ThreadReportCard } from "./ThreadReportCard";
+import { attachThreadReports } from "./threadReports";
+import { TimelineEmptySlot } from "../projectHome/slots";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
@@ -315,6 +318,10 @@ interface MessagesTimelineProps {
   footer?: ReactNode;
   /** A transient line in the timeline's existing end padding. */
   footerStatus?: ReactNode;
+  /** Shown in place of "No messages yet". */
+  emptyPlaceholder?: ReactNode;
+  /** The main conversation of a project: its threads' endings show as cards. */
+  isProjectHome?: boolean;
 
   listRef: React.RefObject<LegendListRef | null>;
   timelineEntries: ReadonlyArray<TimelineEntry>;
@@ -448,6 +455,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   worktreeSetup = null,
   footer = null,
   footerStatus = null,
+  emptyPlaceholder,
+  isProjectHome = false,
   onCancelWorktreeSetup,
   retryableWorkspacePreparationRunIds = EMPTY_RUN_IDS,
   onRetryWorkspacePreparation,
@@ -809,7 +818,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     foldBackgroundUpdates,
     revealedMessageId,
   });
-  const rows = useStableRows(rawRows, listIdentityKey);
+  const rows = useStableRows(
+    isProjectHome ? attachThreadReports(rawRows, runsProp) : rawRows,
+    listIdentityKey,
+  );
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
     openAtLastUserMessage &&
@@ -1939,7 +1951,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
             </div>
           )}
           {hideEmptyPlaceholder ? null : (
-            <Empty size="compact">
+            <TimelineEmptySlot instead={emptyPlaceholder} size="compact">
               <EmptyMedia variant="icon">
                 <MessageSquareIcon />
               </EmptyMedia>
@@ -1951,7 +1963,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
                   <T>Send a message to start the conversation.</T>
                 </EmptyDescription>
               </EmptyHeader>
-            </Empty>
+            </TimelineEmptySlot>
           )}
         </div>
       </>
@@ -2205,7 +2217,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     (row.projectedItem.item.type === "subagent" ||
       row.projectedItem.item.type === "run_interrupt_result");
   const isWorkLogRow =
-    row.kind === "work" ||
+    (row.kind === "work" && row.report === undefined) ||
     row.kind === "work-live" ||
     row.kind === "work-toggle" ||
     row.kind === "thinking";
@@ -2236,6 +2248,8 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                   row.kind === "viewed-images"
                 ? "pb-2"
                 : "pb-4",
+        // Room for the hover controls of a report's card, which take none of their own.
+        row.kind === "message" && row.report && "pb-7",
         (row.kind === "message" && row.message.role === "assistant") ||
           row.kind === "assistant-meta"
           ? "group/assistant"
@@ -2271,6 +2285,12 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
           {row.kind === "work-toggle" ? <WorkGroupToggleTimelineRow row={row} /> : null}
           {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
         </WorkLogBlock>
+      ) : null}
+      {row.kind === "work" && row.report ? (
+        // Inset like a reply, so the card stays put once its reply joins it.
+        <div className="px-1 py-0.5">
+          <ThreadReportCard report={row.report} />
+        </div>
       ) : null}
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}

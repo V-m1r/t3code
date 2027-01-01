@@ -1978,6 +1978,10 @@ it("offers Cite after a touch long press and follows selection handle changes", 
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   const answer = page.getByText("Answer 0 for touch-selection.");
   await expect.element(answer).toBeVisible();
+  // The composer takes the focus as a thread opens, and soon after puts its own selection back.
+  const composer = '[data-testid="composer-editor"]';
+  await vi.waitFor(() => expect(document.activeElement?.closest(composer)).not.toBeNull());
+  (document.activeElement as HTMLElement).blur();
   const reply = answer.element();
   const selection = window.getSelection()!;
   const touch = { pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true };

@@ -14,6 +14,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -60,6 +61,8 @@ interface ThreadRepositorySectionsProps {
   taskFolder: TaskFolder | null;
   /** False when the thread reaches no tracked repository: it lists only what it changed. */
   reachesTracked: boolean;
+  /** The repositories and folders someone added to the project. */
+  added: ReadonlyArray<ProjectTrackedFolder>;
   onTaskFolderChange: () => void;
   /** Says so when no repository is listed, instead of leaving the section blank. */
   explainsEmpty: boolean;
@@ -291,6 +294,7 @@ export function ThreadRepositorySections(props: ThreadRepositorySectionsProps) {
   const sections = threadRepositorySections({
     changed: structure === null ? [] : threadChangedRepositories(structure.projection),
     pinned,
+    added: props.added,
     threadCwd: props.threadCwd,
     showAll,
     taskFolder,

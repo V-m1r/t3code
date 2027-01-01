@@ -29,7 +29,7 @@ export type ThreadActionMenuId =
   | "organize"
   | "hand-off"
   | "share-guest"
-  | "move-workspace"
+  | MoveMenuId
   | "continue-elsewhere"
   | "copy"
   | "copy-path"
@@ -41,6 +41,13 @@ export type ThreadActionMenuId =
 
 /** `group` opens the dialog. `group:<id>` joins that group. `groups` is the submenu itself. */
 export type GroupMenuId = "groups" | "group" | `group:${string}` | "ungroup";
+
+/** `move-project:<id>` moves there at once. The others ask which project first. */
+export type MoveMenuId =
+  | "move-project"
+  | `move-project:${string}`
+  | "move-new-project"
+  | "move-workspace";
 
 export type DraftActionMenuId =
   | "copy"
@@ -141,7 +148,8 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
-  readonly canMoveWorkspace?: boolean;
+  /** The projects of several repositories the thread can join. Absent when it cannot move. */
+  readonly moveTargets?: ReadonlyArray<{ readonly id: string; readonly title: string }>;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
@@ -162,12 +170,13 @@ export type SidebarThreadMenuState = Omit<
 };
 
 /**
- * Local navigation, read markers, and copying remain available to read-only clients. Organize and
- * Hand off are only submenus; their children decide.
+ * Local navigation, read markers, and copying remain available to read-only clients. Move to project,
+ * Organize and Hand off are only submenus; their children decide.
  */
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
   return ![
     "find",
+    "move-project",
     "organize",
     "hand-off",
     "popout",
@@ -252,6 +261,30 @@ export function buildGroupMenuItems(
           },
         ]
       : []),
+  ];
+}
+
+/** A working thread keeps the entry: choosing a project says why it has to stop first. */
+function buildMoveMenuItems(
+  targets: ThreadActionMenuState["moveTargets"],
+  resolve: MessageResolver,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  if (targets === undefined) return [];
+  return [
+    {
+      id: "move-project",
+      label: resolve(msg("Move to project")),
+      icon: "folder",
+      children: [
+        ...targets.map(({ id, title }) => ({ id: `move-project:${id}` as const, label: title })),
+        {
+          id: "move-new-project",
+          label: resolve(msg("New project…")),
+          separatorBefore: targets.length > 0,
+        },
+        { id: "move-workspace", label: resolve(msg("Another repository…")) },
+      ],
+    },
   ];
 }
 
@@ -438,15 +471,6 @@ export function buildSidebarThreadMenuItems(
             : []),
         ]
       : []),
-    ...(state.canMoveWorkspace
-      ? [
-          {
-            id: "move-workspace" as const,
-            label: resolve(msg("Move to project…")),
-            disabled: state.isRunning,
-          },
-        ]
-      : []),
     ...(state.canTurnIntoProject
       ? [
           {
@@ -491,6 +515,7 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      ...buildMoveMenuItems(state.moveTargets, resolve).map(({ icon: _icon, ...item }) => item),
       ...submenuOrSingle(
         {
           id: "organize",
@@ -637,16 +662,7 @@ export function buildThreadActionMenuItems(
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
       : []),
-    ...(state.canMoveWorkspace
-      ? [
-          {
-            id: "move-workspace" as const,
-            label: resolve(msg("Move to project…")),
-            icon: "folder",
-            disabled: state.isRunning,
-          },
-        ]
-      : []),
+    ...buildMoveMenuItems(state.moveTargets, resolve),
     ...(state.canContinueElsewhere
       ? [
           {

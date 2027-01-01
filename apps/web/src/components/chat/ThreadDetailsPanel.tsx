@@ -4,6 +4,7 @@ import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import type { ProjectScript } from "@t3tools/contracts/project";
 
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { addedProjectFolders } from "@t3tools/shared/projectHome";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 
 import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
@@ -14,6 +15,7 @@ import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
 import { T } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
+import { ThreadDetailsProject } from "./ThreadDetailsProject";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
@@ -121,6 +123,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
   const scratchWorkspaceRoot = useAtomValue(scratchWorkspaceRootAtomFamily(props.environmentId));
   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
+  // A project's home hands its work to threads, so its own folder has nothing to open or commit.
+  const isProjectHome = project !== null && project.homeThreadId === props.threadId;
   // A worktree thread reaches tracked repositories only through its own task folder.
   const taskFolderQuery = useEnvironmentQuery(
     // Asked whatever the project tracks now: a thread keeps its task folder when that changes.
@@ -205,20 +209,22 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         // Section flags follow the rows that will render, so no empty section steals the divider rule.
         const show = {
           environment: visible.environment,
-          workspace: visible.workspace,
-          openIn: visible.openIn && props.showOpenInPicker,
-          scripts: visible.scripts && props.activeProjectScripts !== undefined,
-          branch: offersGit && folderIsRepo && visible.branch,
+          workspace: visible.workspace && !isProjectHome,
+          openIn: visible.openIn && props.showOpenInPicker && !isProjectHome,
+          scripts: visible.scripts && props.activeProjectScripts !== undefined && !isProjectHome,
+          branch: offersGit && folderIsRepo && visible.branch && !isProjectHome,
           // Without a branch selector, linked pull requests and issues still need somewhere to show.
-          pullRequests: !(offersGit && folderIsRepo) && visible.branch,
+          pullRequests: !(offersGit && folderIsRepo) && visible.branch && !isProjectHome,
           // A plain folder that tracks repositories is not asked to become one itself.
           git:
+            !isProjectHome &&
             offersGit &&
             props.activeProjectName !== undefined &&
             (folderIsRepo || (!tracksFolders && taskFolder === null)) &&
             (visible.gitActions || (showChanges && folderIsRepo)),
           // Also for a project that tracks nothing: a thread can change a submodule.
-          repositories: offersGit && density !== "essential" && visible.repositories,
+          repositories:
+            offersGit && density !== "essential" && visible.repositories && !isProjectHome,
         };
         const runContextProps = {
           layout: "panel",
@@ -231,6 +237,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           showGitControls: props.offersWorkspaceModes,
         } satisfies ComponentProps<typeof BranchToolbar>;
         const blocks: Record<ThreadDetailsBlockId, ReactNode> = {
+          project:
+            project !== null && isProjectHome && visible.project ? (
+              <ThreadDetailsProject project={project} threadId={props.threadId} />
+            ) : null,
           environment: show.environment ? (
             <BranchToolbar
               {...runContextProps}
@@ -314,6 +324,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               threadCwd={props.gitCwd}
               taskFolder={taskFolder}
               reachesTracked={props.worktreePath === null ? tracksFolders : taskFolder !== null}
+              added={project === null ? [] : addedProjectFolders(project)}
               onTaskFolderChange={taskFolderQuery.refresh}
               explainsEmpty={!folderIsRepo}
               workspaceMutationId={props.workspaceMutationId}

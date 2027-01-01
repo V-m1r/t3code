@@ -94,7 +94,7 @@ describe("buildSidebarThreadMenuItems", () => {
       branch: "main",
       canShareWithGuest: true,
       canContinueElsewhere: true,
-      canMoveWorkspace: true,
+      moveTargets: [{ id: "acme", title: "Acme" }],
       confirmsDelete: true,
     });
     const disabled = (list: ReadonlyArray<ContextMenuItem>): string[] =>
@@ -106,9 +106,11 @@ describe("buildSidebarThreadMenuItems", () => {
       "pin",
       "rename",
       "regenerate-title",
-      "organize",
-      "group",
+      "move-project",
+      "move-project:acme",
+      "move-new-project",
       "move-workspace",
+      "group",
       "continue-elsewhere",
       "archive",
       "delete",

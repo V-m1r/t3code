@@ -3,6 +3,7 @@ import {
   HANDOFF_LINK_DEFAULT_ACCESS,
   handoffLinkCandidates,
   handoffRequestDisplay,
+  handoffRequestWording,
   type HandoffRequestItem,
   handoffRequestTarget,
 } from "@t3tools/client-runtime/handoff-request";
@@ -12,7 +13,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthAccessWriteScope, type AuthMcpClientAccess } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as Result from "effect/Result";
 import { T, msg, useGT, useMessages } from "gt-react";
@@ -28,6 +29,8 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { LinkAccessPicker } from "../settings/LinkAccessPicker";
+import { ProjectMoveCard } from "./ProjectMoveCard";
+import { ProjectMoveProgress } from "./ProjectMoveProgress";
 import { useHandoffProject } from "./useHandoffProject";
 import { WorkLogRow } from "./WorkLog";
 
@@ -38,9 +41,17 @@ export function HandoffRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly item: HandoffRequestItem;
   readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
+  readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const m = useMessages();
   const display = handoffRequestDisplay(props.item, props.visibility, m);
+  const { move } = props.item;
+  if (move?.progress !== undefined) {
+    return <ProjectMoveProgress record={move.progress} onOpenThread={props.onOpenThread} />;
+  }
+  if (move !== undefined && display.kind === "pending") {
+    return <ProjectMoveCard environmentId={props.environmentId} item={{ ...props.item, move }} />;
+  }
   if (display.kind === "pending") {
     return <PendingHandoffRequest environmentId={props.environmentId} item={props.item} />;
   }
@@ -52,7 +63,7 @@ export function HandoffRequestCard(props: {
       icon={<Icon className="size-3.5 text-icon-muted" aria-hidden />}
       label={
         <>
-          {m(TITLE)} · {display.label}
+          {handoffRequestWording(props.item, m).title} · {display.label}
         </>
       }
     />

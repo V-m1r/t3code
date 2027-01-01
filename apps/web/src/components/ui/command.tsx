@@ -58,7 +58,8 @@ function CommandDialogBackdrop({ className, ...props }: CommandDialogPrimitive.B
   );
 }
 
-const COMMAND_POPUP_CLASS = "pointer-events-auto max-h-105 max-w-xl text-foreground";
+const COMMAND_POPUP_CLASS =
+  "pointer-events-auto max-h-105 max-w-xl text-foreground has-data-command-tall:max-h-125";
 
 const COMMAND_VIEWPORT_CLASS =
   "pointer-events-none fixed inset-0 z-50 flex flex-col items-center px-4 [-webkit-app-region:no-drag] pt-[max(--spacing(4),4vh,calc(var(--command-titlebar-height)+--spacing(2)))] pb-[max(--spacing(4),4vh)] sm:pt-[max(min(25vh,calc(90vh-26.25rem)),10vh,calc(var(--command-titlebar-height)+--spacing(2)))] sm:pb-[10vh]";
@@ -296,8 +297,13 @@ function CommandCollection({ ...props }: React.ComponentProps<typeof Autocomplet
 function CommandItem({
   className,
   active,
+  ticked,
   ...props
-}: React.ComponentProps<typeof AutocompleteItem> & { active?: boolean }) {
+}: React.ComponentProps<typeof AutocompleteItem> & {
+  active?: boolean;
+  /** One of several picked rows. It keeps its surface when the highlight moves on. */
+  ticked?: boolean | undefined;
+}) {
   return (
     <AutocompleteItem
       className={cn(
@@ -306,6 +312,7 @@ function CommandItem({
           "forced-colors:bg-[Highlight]! forced-colors:text-[HighlightText]! forced-colors:forced-color-adjust-none forced-colors:[&_*]:text-[HighlightText]! forced-colors:[&_[data-slot=kbd]]:bg-transparent!",
         active !== undefined &&
           "cursor-pointer hover:bg-transparent hover:text-inherit data-highlighted:bg-transparent data-highlighted:text-inherit data-selected:bg-transparent data-selected:text-inherit [&[data-highlighted][data-selected]]:bg-transparent [&[data-highlighted][data-selected]]:text-inherit",
+        ticked && "bg-foreground/6!",
         active &&
           "bg-accent! text-accent-foreground! dark:not-forced-colors:bg-foreground/8! dark:not-forced-colors:text-foreground!",
         className,

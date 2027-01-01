@@ -30,7 +30,11 @@ import {
   type AddProjectRemoteSourceReadiness,
 } from "@t3tools/client-runtime/operations/projects";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedThreadRef, EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import type {
+  EnvironmentMachineKind,
+  ScopedProjectRef,
+  ScopedThreadRef,
+} from "@t3tools/contracts/environment";
 import type { FilesystemBrowseEntry } from "@t3tools/contracts/filesystem";
 import {
   type KeybindingCommand,
@@ -46,6 +50,7 @@ import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import type { Project, SidebarThreadSummary, Thread } from "../types";
+import type { ProjectTick } from "./projectHome/ProjectTicks";
 
 export const RECENT_THREAD_LIMIT = 12;
 export const ITEM_ICON_CLASS = "size-4 text-icon-muted";
@@ -92,8 +97,19 @@ export interface WorkspaceFolderPickerTarget {
   readonly mode: "directory" | "project-directory";
 }
 
+/** What the New thread list starts with. */
+export interface NewThreadListPreset {
+  /** The unsent draft whose message moves to what is picked. */
+  readonly draftId?: DraftId;
+  /** A thread asked for a project of its own: what is ticked becomes one, and it moves there. */
+  readonly threadRef?: ScopedThreadRef;
+  /** The repository ticked from the start. */
+  readonly tickedProjectRef?: ScopedProjectRef;
+}
+
 export type CommandPaletteOpenIntent =
-  | { readonly kind: "new-thread-in" | "change-theme" }
+  | { readonly kind: "change-theme" }
+  | ({ readonly kind: "new-thread-in" } & NewThreadListPreset)
   | { readonly kind: "change-workspace-folder"; readonly target: WorkspaceFolderPickerTarget }
   | {
       readonly kind: "add-project";
@@ -126,7 +142,7 @@ export type CommandPaletteUiAction =
       readonly linkedThreads?: CommandPaletteLinkedThreads;
     }
   | { readonly _tag: "OpenAddProject"; readonly draftId?: DraftId }
-  | { readonly _tag: "OpenNewThreadIn" }
+  | { readonly _tag: "OpenNewThreadIn"; readonly preset?: NewThreadListPreset }
   | { readonly _tag: "OpenWorkspaceFolder"; readonly target: WorkspaceFolderPickerTarget }
   | { readonly _tag: "OpenChangeTheme" }
   | {
@@ -193,7 +209,7 @@ export function reduceCommandPaletteUiState(
     case "OpenWorkspaceFolder":
       return openWithIntent({ kind: "change-workspace-folder", target: action.target });
     case "OpenNewThreadIn":
-      return openWithIntent({ kind: "new-thread-in" });
+      return openWithIntent({ kind: "new-thread-in", ...action.preset });
     case "OpenChangeTheme":
       return openWithIntent({ kind: "change-theme" });
   }
@@ -256,6 +272,8 @@ export interface CommandPaletteActionItem extends CommandPaletteItem {
   readonly run: () => Promise<void>;
   /** A pin toggle on the row, also reached with the pin shortcut while the row is highlighted. */
   readonly pin?: CommandPaletteItemPin;
+  /** A tick box in front of the row, to pick several projects. Null keeps the space for one. */
+  readonly tick?: ProjectTick | null;
   /** Set on toggle rows; exposed to assistive technology as `aria-checked`. */
   readonly checked?: boolean;
 }
@@ -276,6 +294,8 @@ export interface CommandPaletteSubmenuItem extends CommandPaletteItem {
 export interface CommandPaletteGroup {
   readonly value: string;
   readonly label: string;
+  /** Said at the end of the label's line. */
+  readonly labelDetail?: string;
   readonly items: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
 }
 
@@ -333,6 +353,7 @@ export type CommandPaletteRow =
       readonly kind: "label";
       readonly key: string;
       readonly label: string;
+      readonly detail?: string;
       readonly first: boolean;
     }
   | {
@@ -352,6 +373,7 @@ export function buildCommandPaletteRows(groups: ReadonlyArray<CommandPaletteGrou
         kind: "label",
         key: `group:${group.value}`,
         label: group.label,
+        ...(group.labelDetail === undefined ? {} : { detail: group.labelDetail }),
         first: rows.length === 0,
       });
     }
@@ -427,9 +449,12 @@ export function buildProjectActionItems(input: {
   renderDescription?: (project: CommandPaletteProject) => ReactNode;
   shortcutCommand?: KeybindingCommand;
   pin?: (project: CommandPaletteProject) => CommandPaletteItemPin | null;
+  /** Rows with a box keep their description on the title's line. */
+  tick?: (project: CommandPaletteProject) => ProjectTick | null;
 }): CommandPaletteActionItem[] {
   return input.projects.map((project) => {
     const pin = input.pin?.(project) ?? null;
+    const tick = input.tick?.(project);
     const pathTerm = projectSearchPathTerm(project.workspaceRoot);
     return {
       kind: "action",
@@ -442,10 +467,11 @@ export function buildProjectActionItems(input: {
       ],
       title: project.displayName,
       description: input.renderDescription?.(project) ?? project.workspaceRoot,
-      descriptionBelow: true,
+      descriptionBelow: input.tick === undefined,
       icon: input.icon(project),
       ...(input.shortcutCommand !== undefined ? { shortcutCommand: input.shortcutCommand } : {}),
       ...(pin ? { pin } : {}),
+      ...(tick === undefined ? {} : { tick }),
       run: async () => {
         await input.runProject(project);
       },
@@ -1017,26 +1043,4 @@ export function resolveCommandPaletteProject<TProject>(
   projectId: ProjectId | null,
 ) {
   return environmentId && projectId ? projects.get(`${environmentId}:${projectId}`) : undefined;
-}
-
-/**
- * Where "No project" goes among the new-thread picker's real projects: at the
- * scratch project's own place when it is pinned or current, else after the
- * pinned projects and the first unpinned one.
- */
-export function newThreadNoProjectIndex(
-  entries: ReadonlyArray<{
-    readonly isScratch: boolean;
-    readonly pinned: boolean;
-    readonly isPreferred: boolean;
-  }>,
-): number {
-  const projects = entries.filter((entry) => !entry.isScratch);
-  const scratchAt = entries.findIndex((entry) => entry.isScratch);
-  const scratch = entries[scratchAt];
-  if (scratch && (scratch.pinned || scratch.isPreferred)) {
-    return entries.slice(0, scratchAt).filter((entry) => !entry.isScratch).length;
-  }
-  const pinnedCount = projects.filter((entry) => entry.pinned).length;
-  return Math.min(pinnedCount + 1, projects.length);
 }

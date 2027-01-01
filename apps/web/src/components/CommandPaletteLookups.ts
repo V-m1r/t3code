@@ -27,6 +27,7 @@ interface EnvironmentLocationSource {
   readonly isPrimary: boolean;
   readonly isLocal: boolean;
   readonly machine: EnvironmentMachineKind;
+  readonly homeDirectory: string | undefined;
 }
 
 function sameLocationSources(
@@ -43,7 +44,8 @@ function sameLocationSources(
         other.label === source.label &&
         other.isPrimary === source.isPrimary &&
         other.isLocal === source.isLocal &&
-        other.machine === source.machine
+        other.machine === source.machine &&
+        other.homeDirectory === source.homeDirectory
       );
     })
   );
@@ -61,6 +63,7 @@ const environmentLocationSourcesAtom = Atom.make((get) =>
         isPrimary,
         isLocal: isPrimary || isDesktopLocalConnectionTarget(presentation.entry.target),
         machine: resolveEnvironmentMachineKind(presentation.serverConfig),
+        homeDirectory: presentation.serverConfig?.homeDirectory,
       };
     },
   ),
@@ -91,6 +94,7 @@ export function useEnvironmentLookups() {
                 ? gt`${{ label: source.label }} (Local)`
                 : source.label,
             machine: source.machine,
+            homeDirectory: source.homeDirectory,
           },
         ] as const,
     ),

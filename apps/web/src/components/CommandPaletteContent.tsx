@@ -3,7 +3,8 @@ import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, type RefObject, useRef } from "react";
 
 import { COPY_SHORTCUT, formatShortcutLabel } from "../keybindings";
-import { Command, CommandFooter, CommandInput, CommandPanel } from "./ui/command";
+import { PaletteFooterSlot } from "./projectHome/slots";
+import { Command, CommandInput, CommandPanel } from "./ui/command";
 import { Kbd, KbdGroup } from "./ui/kbd";
 
 /**
@@ -41,6 +42,8 @@ function restorePendingSelection(
 type CommandPaletteContentProps = Omit<ComponentProps<typeof Command>, "children"> & {
   readonly children: ReactNode;
   readonly escapeLabel?: ReactNode;
+  /** Stands in for the whole footer. */
+  readonly footer?: ReactNode;
   readonly footerActionLabel?: ReactNode;
   readonly footerTrailing?: ReactNode;
   readonly inputAccessory?: ReactNode;
@@ -55,6 +58,7 @@ type CommandPaletteContentProps = Omit<ComponentProps<typeof Command>, "children
 export function CommandPaletteContent({
   children,
   escapeLabel,
+  footer,
   footerActionLabel,
   footerTrailing,
   inputAccessory,
@@ -97,7 +101,7 @@ export function CommandPaletteContent({
         >
           {children}
         </CommandPanel>
-        <CommandFooter className="max-sm:flex-col max-sm:items-start">
+        <PaletteFooterSlot instead={footer} className="max-sm:flex-col max-sm:items-start">
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
             <KbdGroup>
               <Kbd>
@@ -137,7 +141,7 @@ export function CommandPaletteContent({
             </KbdGroup>
           </div>
           {footerTrailing}
-        </CommandFooter>
+        </PaletteFooterSlot>
       </Command>
     </div>
   );

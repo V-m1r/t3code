@@ -2,7 +2,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
@@ -42,6 +42,7 @@ const scopes = vi.hoisted(() => ({
       }) => Promise<{ _tag: "Success"; value: Partial<EnvironmentProject> }>
     >(),
   waitForProject: vi.fn<() => Promise<EnvironmentProject | undefined>>(),
+  openHome: vi.fn<() => Promise<void>>(),
 }));
 const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = false) => {
   scopes.denied = deniedScope;
@@ -59,6 +60,7 @@ const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = 
   });
   scopes.isBrowsePending = isBrowsePending;
   scopes.waitForProject.mockReset().mockResolvedValue(undefined);
+  scopes.openHome.mockReset().mockResolvedValue(undefined);
 };
 
 vi.mock("@effect/atom-react", async (original) => ({
@@ -96,6 +98,7 @@ vi.mock("../hooks/useHandleNewThread", () => ({
   }),
   useNewThreadHandler: () => async () => undefined,
 }));
+vi.mock("../hooks/useOpenProjectHome", () => ({ useOpenProjectHome: () => scopes.openHome }));
 vi.mock("../hooks/useOpenPanelPullRequestUrl", () => ({ useOpenPanelPullRequestUrl: () => null }));
 vi.mock("../connection/useDesktopLocalBootstraps", () => ({ useDesktopLocalBootstraps: () => [] }));
 vi.mock("../state/use-atom-command", () => ({
@@ -147,6 +150,7 @@ vi.mock("../state/environments", async (original) => ({
         : []),
     ],
   }),
+  readEnvironment: () => ({ serverConfig: { newProjectsRoot: "/workspace/" } }),
   usePrimaryEnvironmentId: () => "local",
   useEnvironmentProviders: () =>
     new Map([
@@ -157,6 +161,12 @@ vi.mock("../state/environments", async (original) => ({
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useProjects: () => scopes.projects,
+  useJoinedProjectKeys: () =>
+    new Set(
+      scopes.projects.flatMap((project) =>
+        project.homeThreadId == null ? [] : [`${project.environmentId}:${project.id}`],
+      ),
+    ),
   usePaletteThreadShells: () => [],
   readVisibleThreadShells: () => [],
   useHiddenThreadKeys: () => new Set(),
@@ -346,8 +356,96 @@ it("starts a grouped project's thread on the checkout whose machine has a usable
   scopes.projects = [checkout, usable];
   await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
   await act(() => openCommandPalette({ open: "new-thread-in" }));
-  await page.getByRole("option", { name: /demo/ }).click();
+  await page.getByText("demo", { exact: true }).click();
 
   await vi.waitFor(() => expect(scopes.openDraft).toHaveBeenCalledOnce());
   expect(scopes.openDraft).toHaveBeenCalledWith(scopeProjectRef(usable.environmentId, usable.id));
+});
+
+const listedProject = (id: string, over: Partial<EnvironmentProject> = {}): EnvironmentProject => ({
+  id: ProjectId.make(id),
+  environmentId,
+  title: id,
+  workspaceRoot: `/workspace/${id}`,
+  defaultModelSelection: null,
+  scripts: [],
+  createdAt: "2026-12-13T00:00:00.000Z",
+  updatedAt: "2026-12-13T00:00:00.000Z",
+  ...over,
+});
+// Unstyled, the dialog's backdrop covers the button, so the click goes to it directly.
+const clickButton = async (name: RegExp) => {
+  const button = page.getByRole("button", { name });
+  await expect.element(button).toBeVisible();
+  await act(() => (button.element() as HTMLElement).click());
+};
+const tickBox = (name: string) =>
+  document.querySelector<HTMLElement>(`[data-project-tick="${name}"]`);
+
+it("joins the projects ticked in the New thread list in one new project", async () => {
+  setup();
+  scopes.projects = [
+    listedProject("web"),
+    listedProject("api"),
+    listedProject("joined", { homeThreadId: ThreadId.make("home") }),
+  ];
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "new-thread-in" }));
+  await vi.waitFor(() => expect(tickBox("web")).not.toBeNull());
+  // Only repositories can be joined; a project of several has no box.
+  expect(tickBox("joined")).toBeNull();
+
+  await act(() => tickBox("web")?.click());
+  await act(() => tickBox("api")?.click());
+  const name = page.getByRole("textbox", { name: "Project name" });
+  await expect.element(name).toHaveValue("web + 1");
+  await name.fill("Shop");
+  await clickButton(/New project from 2/);
+
+  await vi.waitFor(() =>
+    expect(scopes.addProject).toHaveBeenCalledWith({
+      environmentId,
+      input: expect.objectContaining({
+        title: "Shop",
+        workspaceRoot: "/workspace/shop",
+        trackedFolders: [
+          { path: "/workspace/web", name: "web" },
+          { path: "/workspace/api", name: "api" },
+        ],
+      }),
+    }),
+  );
+  await vi.waitFor(() => expect(scopes.openHome).toHaveBeenCalledOnce());
+  expect(scopes.openDraft).not.toHaveBeenCalled();
+});
+
+it("starts a thread at once from a project's name, whatever is ticked", async () => {
+  setup();
+  scopes.projects = [listedProject("web"), listedProject("api")];
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "new-thread-in" }));
+  await vi.waitFor(() => expect(tickBox("web")).not.toBeNull());
+  await act(() => tickBox("web")?.click());
+  await page.getByText("api", { exact: true }).click();
+  await vi.waitFor(() =>
+    expect(scopes.openDraft).toHaveBeenCalledWith(
+      scopeProjectRef(environmentId, ProjectId.make("api")),
+    ),
+  );
+});
+
+it("starts a thread when only one project is ticked", async () => {
+  setup();
+  scopes.projects = [listedProject("web"), listedProject("api")];
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "new-thread-in" }));
+  await vi.waitFor(() => expect(tickBox("web")).not.toBeNull());
+  await act(() => tickBox("web")?.click());
+  await clickButton(/New thread/);
+
+  await vi.waitFor(() =>
+    expect(scopes.openDraft).toHaveBeenCalledWith(
+      scopeProjectRef(environmentId, ProjectId.make("web")),
+    ),
+  );
 });

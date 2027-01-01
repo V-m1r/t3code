@@ -110,51 +110,17 @@ function project(id: string): Project {
 }
 
 describe("sidebar header new thread", () => {
-  it.each([
-    { mode: "normal", count: 2, shift: false, picker: true },
-    { mode: "boring", count: 1, shift: false, picker: false },
-  ] as const)("$mode sidebar, $count projects, shift=$shift: picker=$picker", async (scenario) => {
-    using stack = new DisposableStack();
-    const previousSettings = getClientSettings();
-    stack.defer(() => __setClientSettingsForTests(previousSettings));
-    __setClientSettingsForTests({
-      ...DEFAULT_CLIENT_SETTINGS,
-      boringSidebarEnabled: scenario.mode === "boring",
-    });
-    const projects = [project("active"), project("idle")].slice(0, scenario.count);
-    const currentProjectRef = {
-      environmentId: projects[0]!.environmentId,
-      projectId: projects[0]!.id,
-    };
-    const startThread = vi.fn().mockResolvedValue(null);
-    vi.mocked(useProjects).mockReturnValue(projects);
-    vi.mocked(useHandleNewThread).mockReturnValue({
-      activeDraftThread: null,
-      activeThread: null,
-      defaultProjectRef: currentProjectRef,
-      defaultProjectFallbackReady: true,
-      handleNewThread: startThread,
-      routeDraftId: null,
-      routeThreadRef: null,
-    });
+  // Ticking several projects joins them, so the list opens even where only one could be picked.
+  it("opens the project list, with one project too", async () => {
+    vi.mocked(useProjects).mockReturnValue([project("active")]);
     vi.mocked(openCommandPalette).mockClear();
     await using screen = await render(
       <SidebarProvider>
         <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
       </SidebarProvider>,
     );
-
-    await userEvent.click(screen.getByRole("button", { name: "New thread", exact: true }), {
-      modifiers: scenario.shift ? ["Shift"] : [],
-    });
-
-    if (scenario.picker) {
-      expect(openCommandPalette).toHaveBeenCalledExactlyOnceWith({ open: "new-thread-in" });
-      expect(startThread).not.toHaveBeenCalled();
-    } else {
-      expect(openCommandPalette).not.toHaveBeenCalled();
-      expect(startThread).toHaveBeenCalledExactlyOnceWith(currentProjectRef);
-    }
+    await screen.getByRole("button", { name: "New thread", exact: true }).click();
+    expect(openCommandPalette).toHaveBeenCalledExactlyOnceWith({ open: "new-thread-in" });
   });
 });
 
@@ -1110,6 +1076,103 @@ describe("sidebar settled pagination", () => {
     await act(() => more().click());
 
     await expect.poll(settledRows).toBe(35);
+  });
+});
+
+describe("sidebar project groups", () => {
+  const joined = { ...project("joined"), homeThreadId: ThreadId.make("home") };
+  const own = (id: string, over: Parameters<typeof makeThreadFixture>[0] = {}) =>
+    makeThreadFixture({
+      environmentId: joined.environmentId,
+      projectId: joined.id,
+      id: ThreadId.make(id),
+      title: id,
+      ...over,
+    });
+  const loose = { projectId: ProjectId.make("loose") };
+  const settled = { settledOverride: "settled", settledAt: "2026-01-01T00:00:00.000Z" } as const;
+  const later = {
+    snoozedUntil: "2999-01-01T00:00:00.000Z",
+    snoozedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const setup = async (threads: EnvironmentThreadShell[], openThread: string | null = null) => {
+    vi.mocked(useProjects).mockReturnValue([joined, project("loose")]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([own("home"), ...threads]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([joined.environmentId]));
+    const route = (id: string | null) =>
+      vi.mocked(useThreadRouteTarget).mockReturnValue(
+        id === null
+          ? null
+          : {
+              kind: "server",
+              threadRef: scopeThreadRef(joined.environmentId, ThreadId.make(id)),
+            },
+      );
+    route(openThread);
+    const tree = () => (
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>
+    );
+    const screen = await render(tree());
+    const row = (id: string) =>
+      screen.container.querySelector<HTMLElement>(`[data-sidebar-row="${id}"]`);
+    return {
+      row,
+      rowsUnder: (parent: string) =>
+        [
+          ...screen.container.querySelectorAll<HTMLElement>(`[data-sidebar-parent="${parent}"]`),
+        ].filter((item) => item.closest("[data-thread-item]") !== null).length,
+      lists: (id: string) =>
+        screen.container.querySelector(`[data-thread-item="local:${id}"]`) !== null,
+      open: async (id: string | null) => {
+        route(id);
+        await screen.rerender(tree());
+      },
+      [Symbol.asyncDispose]: async () => {
+        await screen[Symbol.asyncDispose]();
+        vi.mocked(useThreadRouteTarget).mockRestore();
+      },
+    };
+  };
+  const homeRow = "project-home:local:joined";
+
+  it("lists a project's threads under it and the others below", async () => {
+    await using sidebar = await setup([
+      own("asks", { hasPendingUserInput: true }),
+      own("later", later),
+      ...Array.from({ length: 12 }, (_, index) => own(`finished-${index}`, settled)),
+      own("outside", loose),
+      own("elsewhere", { ...settled, ...loose }),
+    ]);
+    await expect.poll(() => sidebar.lists("asks")).toBe(true);
+    expect(sidebar.lists("outside")).toBe(true);
+    // Its own conversation is the heading, not a thread.
+    expect(sidebar.lists("home")).toBe(false);
+    expect(sidebar.rowsUnder(homeRow)).toBe(1);
+    // The shared lists hold only what is outside a project.
+    expect(sidebar.row("shelf:settled")?.textContent).toMatch(/Settled\s*1$/);
+    expect(sidebar.row("shelf:snoozed")).toBeNull();
+
+    // One line stands for the rest. It opens in place, a page of settled threads at a time.
+    const more = () => sidebar.row(`${homeRow}:more`);
+    expect(more()?.textContent).toBe("13 more, done or snoozed");
+    await act(() => more()?.click());
+    await expect.poll(() => sidebar.rowsUnder(homeRow)).toBe(12);
+    await act(() => sidebar.row(`${homeRow}:settled:more`)?.click());
+    await expect.poll(() => sidebar.rowsUnder(homeRow)).toBe(14);
+    expect(sidebar.row(`${homeRow}:settled:more`)).toBeNull();
+    await act(() => more()?.click());
+    await expect.poll(() => sidebar.rowsUnder(homeRow)).toBe(1);
+  });
+
+  it("keeps the open thread listed in a folded project", async () => {
+    await using sidebar = await setup([own("open"), own("other")], "open");
+    await expect.poll(() => sidebar.rowsUnder(homeRow)).toBe(1);
+    await page.getByRole("button", { name: "Hide threads in joined" }).click();
+    await expect.poll(() => sidebar.lists("open")).toBe(true);
+    await sidebar.open(null);
+    await expect.poll(() => sidebar.rowsUnder(homeRow)).toBe(0);
   });
 });
 

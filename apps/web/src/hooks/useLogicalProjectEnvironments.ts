@@ -29,7 +29,11 @@ export function useLogicalProjectEnvironments(
     environments.map((environment) => [environment.environmentId, environment]),
   );
   const envs: EnvironmentOption[] = [];
-  const pushEnvironment = (environmentId: EnvironmentId, projectId: ProjectId | null) => {
+  const pushEnvironment = (
+    environmentId: EnvironmentId,
+    projectId: ProjectId | null,
+    hasMainThread = false,
+  ) => {
     const environment = environmentById.get(environmentId) ?? null;
     envs.push({
       environmentId,
@@ -38,6 +42,7 @@ export function useLogicalProjectEnvironments(
       isPrimary: environmentId === primaryEnvironmentId,
       pinned: environment?.pinned === true,
       machine: resolveEnvironmentMachineKind(environment?.serverConfig ?? null),
+      ...(hasMainThread ? { hasMainThread } : {}),
     });
   };
   if (scratchDraft) {
@@ -64,7 +69,11 @@ export function useLogicalProjectEnvironments(
       projectGroupingSettings,
       { sameFolder: unsentChat },
     )) {
-      pushEnvironment(project.environmentId, project.id);
+      pushEnvironment(
+        project.environmentId,
+        project.id,
+        project.copies !== undefined && project.homeThreadId != null,
+      );
     }
   }
   envs.sort((a, b) => {

@@ -117,6 +117,8 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
         closeToast();
         continue;
       }
+      // The move's card or the project's list of repositories says how it goes, also when it fails.
+      if (clone.quiet === true) continue;
       if (
         (isProjectCloneToastSilenced(ref) || toastHolds.has(scopedProjectKey(ref))) &&
         (clone.phase === "running" || clone.phase === "done")

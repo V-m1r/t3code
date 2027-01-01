@@ -122,6 +122,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { createPortal, flushSync } from "react-dom";
@@ -606,6 +607,10 @@ export interface ChatComposerProps {
   reportedModelSelection?: ModelSelection | null;
   activeProjectId: ProjectId | null;
   projectName?: string | undefined;
+  /** Set on a project's home, whose composer takes requests for the whole project. */
+  projectHomeTitle?: string | undefined;
+  /** What a thread of this project asks, above the composer of its main conversation. */
+  projectQuestion?: ReactNode;
 
   compactThreadUnavailable: boolean;
   compactDisabled: boolean;
@@ -848,6 +853,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     reportedModelSelection,
     activeProjectId,
     projectName,
+    projectHomeTitle,
+    projectQuestion = null,
     compactThreadUnavailable,
     compactDisabled,
     resolvedTheme,
@@ -5530,7 +5537,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             ? gt`Choose a project above to start a thread`
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                              : (offeredPromptSuggestion ??
+                                (projectHomeTitle === undefined
+                                  ? m(DEFAULT_COMPOSER_PLACEHOLDER)
+                                  : projectQuestion !== null
+                                    ? gt`Answer in your own words, or ask for something else`
+                                    : gt`Ask ${{ project: projectHomeTitle }} for anything. @ files, $ skills, / commands`))
                     }
                     offerId={offer?.runId ?? null}
                     placeholderSuffix={
@@ -5754,6 +5766,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   return (
     <>
+      {/* Outside the form, since browsers do not submit the form a secret's card has inside another. */}
+      {projectQuestion === null ? null : (
+        <div className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)">
+          {projectQuestion}
+        </div>
+      )}
       {composerForm}
       {addingSecret ? (
         <AddSecretDialog

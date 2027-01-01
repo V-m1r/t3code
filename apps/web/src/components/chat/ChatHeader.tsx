@@ -3,6 +3,8 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { useNavigate } from "@tanstack/react-router";
+import { buildThreadRouteParams } from "~/threadRoutes";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   resolveProjectDisplayTitle,
@@ -93,7 +95,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadLinkOrigin,
   isServerThread,
   activeProject,
-  originTitle,
+  originTitle: threadOriginTitle,
   originDescription,
   onOpenOrigin,
   originThreadEnvironmentId,
@@ -103,6 +105,11 @@ export const ChatHeader = memo(function ChatHeader({
   onOpenProjectSettings,
   onFindInThread,
 }: ChatHeaderProps) {
+  // The project's name already leads to its home.
+  const originTitle =
+    originThreadId !== undefined && originThreadId === activeProject?.homeThreadId
+      ? null
+      : threadOriginTitle;
   const gt = useGT();
   const m = useMessages();
   const projects = useProjects();
@@ -113,6 +120,19 @@ export const ChatHeader = memo(function ChatHeader({
       resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings))
     : undefined;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
+  const homeThreadId = activeProject?.homeThreadId ?? null;
+  const isProjectHome = homeThreadId === activeThreadId;
+  const navigate = useNavigate();
+  const openProjectHome =
+    activeProject === null || homeThreadId === null || onNewThreadInProject === undefined
+      ? undefined
+      : () =>
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(
+              scopeThreadRef(activeProject.environmentId, homeThreadId),
+            ),
+          });
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
@@ -330,7 +350,15 @@ export const ChatHeader = memo(function ChatHeader({
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
       >
-        {activeProject ? (
+        {activeProject && isProjectHome ? (
+          <WorkspaceBreadcrumbItem className="shrink-0">
+            <ProjectFavicon
+              project={activeProject}
+              fallbackProjects={iconFallbacks}
+              className="size-3.5"
+            />
+          </WorkspaceBreadcrumbItem>
+        ) : activeProject ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
               {onNewThreadInProject === undefined ? (
@@ -347,18 +375,24 @@ export const ChatHeader = memo(function ChatHeader({
                   render={
                     <button
                       type="button"
-                      aria-label={gt`New thread in ${{ project: activeProjectName }}`}
-                      onClick={onNewThreadInProject}
+                      aria-label={
+                        openProjectHome
+                          ? gt`Open ${{ project: activeProjectName }}`
+                          : gt`New thread in ${{ project: activeProjectName }}`
+                      }
+                      onClick={openProjectHome ?? onNewThreadInProject}
                       className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       data-abandons-rename
                     />
                   }
                   label={
-                    <>
+                    openProjectHome ? (
+                      gt`Open ${{ project: activeProjectName }}`
+                    ) : (
                       <T>
                         New thread in <Var>{activeProjectName}</Var>
                       </T>
-                    </>
+                    )
                   }
                 >
                   {projectLabel}

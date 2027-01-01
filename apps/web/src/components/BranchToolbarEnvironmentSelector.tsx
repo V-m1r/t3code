@@ -204,6 +204,11 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
                     <span className="min-w-0 flex-1 truncate" dir={textDirection(env.label)}>
                       {env.label}
                     </span>
+                    {env.hasMainThread === true ? (
+                      <span className="shrink-0 text-muted-foreground">
+                        <T>Main thread is here</T>
+                      </span>
+                    ) : null}
                     <ProjectPinButton
                       name={env.label}
                       pinned={env.pinned === true}

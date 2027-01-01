@@ -1,3 +1,5 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { joinsRepositories } from "@t3tools/shared/projectHome";
 import type * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
@@ -125,10 +127,7 @@ export function useServerConfigs() {
   return useAtomValue(environmentPresentations.serverConfigsAtom);
 }
 
-function sameEnvironmentIdSet(
-  previous: ReadonlySet<EnvironmentId>,
-  next: ReadonlySet<EnvironmentId>,
-): boolean {
+function sameIdSet<Id extends string>(previous: ReadonlySet<Id>, next: ReadonlySet<Id>): boolean {
   if (previous.size !== next.size) return false;
   const previousValues = previous.values();
   for (const id of next) {
@@ -140,7 +139,7 @@ function sameEnvironmentIdSet(
 const serverConfigEnvironmentIdsAtom = Atom.make((get) => {
   const next = new Set<EnvironmentId>(get(environmentPresentations.serverConfigsAtom).keys());
   const previous = Option.getOrNull(get.self<ReadonlySet<EnvironmentId>>());
-  return previous !== null && sameEnvironmentIdSet(previous, next) ? previous : next;
+  return previous !== null && sameIdSet(previous, next) ? previous : next;
 }).pipe(Atom.withLabel("web-server-config-environment-ids"));
 
 const projectOrganizationEnvironmentIdsAtom = Atom.make((get) => {
@@ -151,7 +150,7 @@ const projectOrganizationEnvironmentIdsAtom = Atom.make((get) => {
     }
   }
   const previous = Option.getOrNull(get.self<ReadonlySet<EnvironmentId>>());
-  return previous !== null && sameEnvironmentIdSet(previous, next) ? previous : next;
+  return previous !== null && sameIdSet(previous, next) ? previous : next;
 }).pipe(Atom.withLabel("web-project-organization-environment-ids"));
 
 /** Enabled environments whose server config has loaded; skips unrelated config pushes. */
@@ -491,6 +490,37 @@ export function subscribeProjects(
   listener: (projects: ReadonlyArray<EnvironmentProject>) => void,
 ): () => void {
   return appAtomRegistry.subscribe(environmentProjects.projectsAtom, listener);
+}
+
+const joinedProjectKeysAtom = Atom.make((get) => {
+  const next = new Set<string>();
+  for (const project of get(environmentProjects.projectsAtom)) {
+    const { environmentId, homeThreadId, id } = project;
+    const isListed =
+      homeThreadId == null
+        ? joinsRepositories(project)
+        : get(environmentThreadShells.threadShellAtom({ environmentId, threadId: homeThreadId }))
+            ?.archivedAt === null;
+    if (isListed) next.add(`${environmentId}:${id}`);
+  }
+  const previous = Option.getOrNull(get.self<ReadonlySet<string>>());
+  return previous !== null && sameIdSet(previous, next) ? previous : next;
+}).pipe(Atom.withLabel("web-joined-project-keys"));
+
+/**
+ * The projects that join repositories, by `environmentId:projectId`. Each is a group in the sidebar
+ * and opens from there, so the lists that pick a repository for a new thread leave them out.
+ */
+export function useJoinedProjectKeys(): ReadonlySet<string> {
+  return useAtomValue(joinedProjectKeysAtom);
+}
+
+/** Whether a project is run from this thread, which then stays open for as long as the project. */
+export function readIsProjectHome(
+  thread: Pick<EnvironmentThreadShell, "environmentId" | "id" | "projectId">,
+): boolean {
+  const project = readProject(scopeProjectRef(thread.environmentId, thread.projectId));
+  return project?.homeThreadId === thread.id;
 }
 
 export function waitForProject(

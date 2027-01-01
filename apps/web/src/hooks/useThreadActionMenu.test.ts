@@ -17,6 +17,7 @@ function deferred<T>() {
 const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   effects: [] as string[],
+  isProjectHome: false,
   latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
   completed: deferred<void>(),
   show: vi.fn<
@@ -61,6 +62,7 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
+  readIsProjectHome: () => state.isProjectHome,
   readThreadShell: () => ({
     id: "thread",
     environmentId: "secondary",
@@ -74,10 +76,9 @@ vi.mock("../state/entities", () => ({
   }),
   readProjects: () => [{ id: "project", environmentId: "secondary" }],
 }));
-vi.mock("../state/threadWorkspace", () => ({
-  openThreadWorkspaceDialog: () => recordEffect("move-workspace"),
-  canMoveThreadWorkspace: ({ environmentId }: { environmentId: string }) =>
-    state.granted.has(environmentId),
+vi.mock("../state/threadWorkspace", () => ({ readThreadMoveTargets: () => null }));
+vi.mock("./useMoveThreadToProject", () => ({
+  useMoveThreadToProject: () => ({ runMenuChoice: () => recordEffect("move") }),
 }));
 vi.mock("../state/threadHandoff", () => ({
   openThreadHandoffDialog: () => {},
@@ -189,6 +190,7 @@ const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => v
 beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.effects = [];
+  state.isProjectHome = false;
   state.latestRun = null;
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
@@ -230,6 +232,18 @@ describe("thread menu settle", () => {
     await state.completed.promise;
     expect(state.effects).toEqual(["settleThread"]);
   });
+});
+
+it("offers no settle, snooze or pin for the conversation a project is run from", async () => {
+  state.granted.add("secondary");
+  const itemsOf = () => {
+    createMenu().openMenu(position);
+    return state.show.mock.lastCall![0].map((item) => item.id);
+  };
+  const parking = ["settle", "snooze", "pin", "auto-settle"];
+  expect(itemsOf().filter((id) => parking.includes(id)).length).toBeGreaterThan(0);
+  state.isProjectHome = true;
+  expect(itemsOf().filter((id) => parking.includes(id))).toEqual([]);
 });
 
 describe("thread menu snooze", () => {

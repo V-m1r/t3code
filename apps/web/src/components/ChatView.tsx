@@ -438,6 +438,8 @@ import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { ProjectHomeEmpty } from "./projectHome/ProjectHomeEmpty";
+import { ProjectQuestionCard, useAskingProjectThreads } from "./projectHome/ProjectQuestionCard";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
@@ -1514,7 +1516,9 @@ export default function ChatView(props: ChatViewProps) {
     draftId !== null,
   );
   const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
-  const canAutoBalanceEnvironments = hasMultipleEnvironments && !activeProjectIsScratch;
+  // Threads of a project with a main thread start with it, unless the user says where.
+  const canAutoBalanceEnvironments =
+    hasMultipleEnvironments && !activeProjectIsScratch && activeProject?.copies === undefined;
   const activeEnvironmentOption =
     logicalProjectEnvironments.find(
       (environment) => environment.environmentId === activeThread?.environmentId,
@@ -3234,6 +3238,22 @@ export default function ChatView(props: ChatViewProps) {
     onOpenProviderSetup: (instanceId) =>
       void navigate({ to: "/settings/providers", search: { environmentId, instanceId } }),
   });
+  // The project this thread is the home of, if it is one.
+  const projectHome =
+    activeProject !== null && activeProject.homeThreadId === threadId ? activeProject : null;
+  const askingProjectThreads = useAskingProjectThreads(projectHome, threadId);
+  // This thread's own request comes first; both would answer the same number keys.
+  const projectQuestion =
+    projectHome === null ||
+    askingProjectThreads.length === 0 ||
+    activePendingApproval !== null ||
+    activePendingUserInput !== null ? null : (
+      <ProjectQuestionCard
+        project={projectHome}
+        threads={askingProjectThreads}
+        canOperate={canOperateThread}
+      />
+    );
   const composerBannerItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
@@ -4271,7 +4291,8 @@ export default function ChatView(props: ChatViewProps) {
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
               activeThreadLinkOrigin={
-                activeThreadShell?.linkOrigin == null
+                // A project's main thread belongs to its project, wherever it was before.
+                activeThreadShell?.linkOrigin == null || projectHome !== null
                   ? null
                   : (originEnvironmentLabel ?? activeThreadShell.linkOrigin.label)
               }
@@ -4346,6 +4367,12 @@ export default function ChatView(props: ChatViewProps) {
               <ThreadWorkspaceMutationIdProvider workspace={threadWorkspace}>
                 <ThreadTimeline
                   turnNavigationRef={turnNavigationRef}
+                  {...(projectHome === null
+                    ? {}
+                    : {
+                        isProjectHome: true,
+                        emptyPlaceholder: <ProjectHomeEmpty project={projectHome} />,
+                      })}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
                   respondingRequestIds={respondingRequestIds}
@@ -4566,6 +4593,8 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 embedded={embedded}
+                                projectHomeTitle={projectHome?.title}
+                                projectQuestion={projectQuestion}
                                 onPromptEdit={prepareWorktreeOnEdit}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}

@@ -10,6 +10,7 @@ import {
   useId,
   useRef,
   useState,
+  type ReactNode,
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
@@ -30,8 +31,18 @@ import { ComposerBanner } from "./ComposerBanner";
 import { ESCAPE_LAYER_SELECTOR } from "./composerFocusRedirect";
 import ChatMarkdown from "../ChatMarkdown";
 
+export interface QuestionAsker {
+  readonly heading: ReactNode;
+  /** What the heading row ends in. */
+  readonly status: ReactNode;
+  /** Under the options; the composer's own button answers this thread, not that one. */
+  readonly footer: ReactNode;
+}
+
 interface PendingUserInputPanelProps {
   embedded?: boolean;
+  /** For a question another thread asks: who asks, in place of the question's own heading. */
+  asker?: QuestionAsker;
   pendingUserInputs: PendingUserInput[];
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
@@ -47,6 +58,7 @@ interface PendingUserInputPanelProps {
 
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
   embedded = false,
+  asker,
   pendingUserInputs,
   cwd,
   threadRef,
@@ -66,6 +78,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
     <ComposerPendingUserInputCard
       key={activePrompt.requestId}
       embedded={embedded}
+      asker={asker}
       prompt={activePrompt}
       cwd={cwd}
       threadRef={threadRef}
@@ -82,6 +95,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
 
 const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard({
   embedded,
+  asker,
   prompt,
   cwd,
   threadRef,
@@ -94,6 +108,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onDismiss,
 }: {
   embedded: boolean;
+  asker: QuestionAsker | undefined;
   prompt: PendingUserInput;
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
@@ -280,15 +295,17 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         className="px-4 py-1.5"
       >
         <ComposerBanner.Content>
-          <span
-            className={cn(
-              "min-w-0 text-muted-foreground",
-              isCollapsed ? "max-w-1/2 truncate" : "wrap-anywhere",
-            )}
-            dir={textDirection(activeQuestion.header)}
-          >
-            {activeQuestion.header}
-          </span>
+          {asker?.heading ?? (
+            <span
+              className={cn(
+                "min-w-0 text-muted-foreground",
+                isCollapsed ? "max-w-1/2 truncate" : "wrap-anywhere",
+              )}
+              dir={textDirection(activeQuestion.header)}
+            >
+              {activeQuestion.header}
+            </span>
+          )}
           {isCollapsed ? (
             <>
               <ComposerBanner.Separator />
@@ -302,6 +319,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
           ) : null}
         </ComposerBanner.Content>
         <ComposerBanner.Actions className="gap-0">
+          {asker?.status}
           {prompt.questions.length > 1 ? (
             <ComposerBanner.Count>
               {questionIndex + 1}/{prompt.questions.length}
@@ -434,6 +452,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             </ComposerBanner.Body>
           </ComposerBanner.Scroll>
         </ComposerBanner.ScrollGroup>
+        {asker?.footer}
       </CollapsiblePanel>
     </Collapsible>
   );

@@ -10,6 +10,7 @@ import { contextMenuSourceOf } from "../../contextMenuSource";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
+import { openThreadPullRequest } from "@t3tools/client-runtime/state/project-home";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
 import { useDraggable } from "@dnd-kit/core";
 import { useSortable } from "@dnd-kit/sortable";
@@ -57,6 +58,7 @@ import {
   Undo2Icon,
   UnplugIcon,
   XIcon,
+  MonitorUpIcon,
 } from "lucide-react";
 import {
   memo,
@@ -92,6 +94,7 @@ import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time
 import { parseTimestampDate } from "../../timestampFormat";
 import type { SidebarThreadSummary } from "../../types";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -230,7 +233,7 @@ export function JumpHintBadge(props: { label: string }) {
 export const JUMP_HINT_SLOT_CLASS_NAME =
   "grid justify-items-end [&>*]:col-start-1 [&>*]:row-start-1 [&>:not([data-jump-hint])]:invisible";
 
-function WorkingDuration(props: { environmentId: EnvironmentId; startedAt: string | null }) {
+export function WorkingDuration(props: { environmentId: EnvironmentId; startedAt: string | null }) {
   const startedMs = props.startedAt !== null ? Date.parse(props.startedAt) : Number.NaN;
   if (Number.isNaN(startedMs)) return null;
   return <WorkingDurationLabel environmentId={props.environmentId} startedMs={startedMs} />;
@@ -853,9 +856,15 @@ export function resolveSidebarThreadStatus(
   lastVisitedAt: string | undefined,
   wokeAt: string | null,
   gt: ReturnType<typeof useGT>,
+  // Under its project a failed thread stays listed until it is dealt with, and says why.
+  failureStays = false,
 ) {
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const rowStatus = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const status =
+    failureStays && rowStatus === "ready" && thread.latestRun?.status === "failed"
+      ? "failed"
+      : rowStatus;
   const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const isWoke =
@@ -915,12 +924,15 @@ type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
   // "folder-multiline" adds the card's top and bottom line items under it.
-  // "outline" is a row under a thread group.
-  variant: "card" | "slim" | "folder" | "folder-multiline" | "outline";
+  // "outline" is a row under a thread group. "project" is a one-line row under a project of several
+  // repositories, which says why a thread needs the user or how long it works.
+  variant: "card" | "slim" | "folder" | "folder-multiline" | "outline" | "project";
   /** Outline rows: the last row ends the group's connector line. */
   lastInGroup?: boolean | undefined;
   /** The heading of this row's group is being dragged, and the row moves with it. */
   followsGroupDrag?: boolean | undefined;
+  /** The row is being dragged over a project it can join. */
+  dimmed?: boolean | undefined;
   /** While this row is dragged: whether the drop puts it in a group. Null when it is not dragged. */
   dragInGroup?: boolean | null | undefined;
   /** Outline rows: the open thread is in this group. */
@@ -1160,6 +1172,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     lastVisitedAt,
     props.wokeAt,
     gt,
+    variant === "project" && props.section === "active",
   );
   const shouldRecede = shouldRecedeThreadListRow({
     status,
@@ -1518,6 +1531,28 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       />
     ) : null;
   // The line folds on rows with no issues, so the badge must stay null outside the component.
+  // The open pull request of a row under a project, where the thread itself has nothing to say.
+  const openPullRequest = variant === "project" ? openThreadPullRequest(thread) : undefined;
+  const openPullRequestState =
+    openPullRequest?.snapshot == null
+      ? null
+      : resolvePullRequestState(openPullRequest.snapshot, messages);
+  const pullRequestNumber =
+    openPullRequest === undefined || openPullRequestState === null ? null : (
+      <span
+        className={cn(
+          "inline-flex items-center gap-1 text-xs tabular-nums",
+          openPullRequestState.toneClassName,
+        )}
+      >
+        <openPullRequestState.Icon
+          role="img"
+          aria-label={openPullRequestState.label}
+          className="size-3.5 shrink-0"
+        />
+        #{openPullRequest.number}
+      </span>
+    );
   const issueBadge =
     (thread.issues?.length ?? 0) > 0 ? (
       <ThreadLinkedIssueBadgeControl
@@ -1943,7 +1978,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
 
   if (variant !== "card") {
-    const outline = variant === "outline";
+    const inProject = variant === "project";
+    const outline = variant === "outline" || inProject;
     const multiline = variant === "folder-multiline" || outline;
     const inFolder = variant === "folder" || multiline;
     // content-visibility clips a box's contents to that box, and an outline row's connector crosses
@@ -1951,7 +1987,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     // sizes the content box, so the surface's hint leaves out its own block padding.
     const skipOffscreenClassName = cn(
       "[content-visibility:auto]",
-      metaLine !== null && multiline
+      metaLine !== null && multiline && !inProject
         ? outline
           ? "[contain-intrinsic-size:auto_--spacing(10.5)]"
           : "[contain-intrinsic-size:auto_--spacing(13.5)]"
@@ -1979,7 +2015,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           sortable?.isDragging && "relative z-20",
           props.followsGroupDrag && "z-20 bg-sidebar",
           // A dragged row sits at the depth the drop gives it.
-          (props.dragInGroup ?? outline) && "ps-5",
+          (props.dragInGroup ?? outline) && (inProject ? "ps-6.5" : "ps-5"),
+          // Over a project that takes it, a row waits in its place for the drop.
+          props.dimmed && "opacity-35",
           outline && "relative",
         )}
       >
@@ -1989,7 +2027,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           <span
             aria-hidden
             className={cn(
-              "pointer-events-none absolute start-3 -top-px bottom-0 w-2",
+              "pointer-events-none absolute -top-px bottom-0 w-2",
+              // The rail hangs from the heading's chevron.
+              inProject ? "start-4" : "start-3",
               "text-sidebar-foreground",
               props.activeGroup ? "opacity-40" : "opacity-20",
             )}
@@ -1998,7 +2038,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               <span className="absolute inset-y-0 start-0 border-s border-current" />
             )}
             {/* Meets the middle of the title line at any interface font size. */}
-            <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
+            <span
+              className={cn(
+                "absolute start-0 top-0 w-full rounded-es border-s border-b border-current",
+                inProject ? "h-[calc(--spacing(4)+1px)]" : "h-[calc(--spacing(4.5)+1px)]",
+              )}
+            />
           </span>
         ) : null}
         <ThreadHoverCardTrigger
@@ -2025,10 +2070,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 rowSurfaceClassName,
                 outline && skipOffscreenClassName,
                 multiline
-                  ? "flex flex-col justify-center px-2.5 py-1.5"
+                  ? cn("flex flex-col justify-center px-2.5", inProject ? "min-h-8 py-1" : "py-1.5")
                   : "flex h-9 items-center gap-2.5 px-2.5",
                 // Lines titles up with the folder name, past its chevron and icon.
-                outline ? "ps-3" : inFolder && "ps-9",
+                inProject ? "ps-2" : outline ? "ps-3" : inFolder && "ps-9",
               )}
               onClick={handleClick}
               onFocusCapture={prepareSnooze}
@@ -2061,10 +2106,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 ) : null}
               </span>
             )}
-            {outline && shows("projectIcon") ? projectFavicon : null}
+            {outline && !inProject && shows("projectIcon") ? projectFavicon : null}
             {draftIndicator}
             {title}
-            {outline ? (
+            {inProject ? null : outline ? (
               // The title keeps most of the line: a long machine name truncates first.
               <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">
                 {titleLineItems}
@@ -2072,6 +2117,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ) : multiline ? (
               titleLineItems
             ) : null}
+            {/* Only for a thread that runs somewhere else than its project's main thread. */}
+            {inProject ? compactEnvironment : null}
             {pinIndicator}
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
@@ -2115,7 +2162,25 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       <AlarmClockIcon aria-hidden className="size-3" />
                       <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
                     </span>
-                  ) : (inFolder || isWokeStatus) && topStatus ? (
+                  ) : inProject && thread.handoff?.state === "departing" ? (
+                    <MonitorUpIcon
+                      role="img"
+                      aria-label={gt`Moving to ${{ machine: thread.handoff.label }}`}
+                      className="size-3.5 text-info-foreground"
+                    />
+                  ) : inProject && topStatus?.icon === "working" ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-info-foreground">
+                      <TopStatusIcon icon="working" />
+                      <span className="sr-only">{topStatus.label}</span>
+                      <WorkingDuration
+                        environmentId={thread.environmentId}
+                        startedAt={resolveWorkingStartedAt(thread)}
+                      />
+                    </span>
+                  ) : (inFolder || isWokeStatus) &&
+                    topStatus &&
+                    // Done says less about a thread than the pull request it left.
+                    !(inProject && topStatus.icon === "done" && pullRequestNumber !== null) ? (
                     // Folder rows have no status line, so the status takes the time slot.
                     // Outline rows keep the room for the title and show the icon alone.
                     <span
@@ -2125,9 +2190,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       )}
                     >
                       <TopStatusIcon icon={topStatus.icon} />
-                      {outline ? null : topStatus.label}
+                      {outline && !inProject ? null : topStatus.label}
                     </span>
-                  ) : outline ? null : (
+                  ) : inProject && pullRequestNumber !== null ? (
+                    pullRequestNumber
+                  ) : outline && !inProject ? null : (
                     <span className="text-xs">
                       <RelativeTimeLabel
                         timestamp={
@@ -2224,7 +2291,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
             {props.sweepAction !== null ? dragDestination : null}
           </div>
-          {multiline ? metaLine : null}
+          {multiline && !inProject ? metaLine : null}
         </ThreadHoverCardTrigger>
       </li>
     );
@@ -2242,6 +2309,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         "list-none py-0.5 [content-visibility:auto]",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
+        props.dimmed && "opacity-35",
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
     >

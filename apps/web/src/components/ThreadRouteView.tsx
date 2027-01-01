@@ -22,6 +22,7 @@ import {
   HiddenThreadContext,
   useDeferredBackgroundInert,
 } from "./chat/backgroundThread";
+import { ThreadContinuationFollower } from "./chat/ThreadHandoffBanner";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
@@ -338,6 +339,9 @@ export function ThreadRouteView({
         <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
       </BackgroundThreadContext>
       {background ? null : redirect}
+      {background || redirect !== null || target.kind === "draft" ? null : (
+        <ThreadContinuationFollower threadRef={target.threadRef} />
+      )}
     </SidebarInset>
   );
 }
