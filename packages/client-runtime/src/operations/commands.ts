@@ -82,6 +82,15 @@ export interface CreateProjectInput extends CommandMetadata {
   readonly defaultModelSelection?: ModelSelection | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  readonly instructions?: string;
+}
+
+export interface CreateProjectHomeInput extends CommandMetadata {
+  readonly projectId: ProjectId;
+  readonly threadId: ThreadId;
+  readonly title: string;
+  readonly modelSelection: ModelSelection;
+  readonly runtimeMode: RuntimeMode;
 }
 
 export interface UpdateProjectInput extends CommandMetadata {
@@ -99,6 +108,8 @@ export interface UpdateProjectInput extends CommandMetadata {
   /** Added to, and removed by path from, the list as the server has it. */
   readonly trackFolders?: ReadonlyArray<ProjectTrackedFolder>;
   readonly untrackFolders?: ReadonlyArray<string>;
+  readonly instructions?: string;
+  readonly homeThreadId?: ThreadId | null;
   readonly pinned?: boolean;
   readonly archived?: boolean;
 }
@@ -569,6 +580,7 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly defaultModelSelection?: ModelSelection | null;
         readonly scripts?: ReadonlyArray<ProjectScript>;
         readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+        readonly instructions?: string;
       }
     | {
         readonly type: "project.update";
@@ -581,6 +593,8 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
         readonly trackFolders?: ReadonlyArray<ProjectTrackedFolder>;
         readonly untrackFolders?: ReadonlyArray<string>;
+        readonly instructions?: string;
+        readonly homeThreadId?: ThreadId | null;
       }
     | {
         readonly type: "project.delete";
@@ -611,6 +625,7 @@ export const createProject = Effect.fn("EnvironmentCommands.createProject")(func
       : { defaultModelSelection: input.defaultModelSelection }),
     ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
     ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
+    ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
   });
 });
 
@@ -636,9 +651,29 @@ export const updateProject = Effect.fn("EnvironmentCommands.updateProject")(func
     ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
     ...(input.trackFolders === undefined ? {} : { trackFolders: input.trackFolders }),
     ...(input.untrackFolders === undefined ? {} : { untrackFolders: input.untrackFolders }),
+    ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
+    ...(input.homeThreadId === undefined ? {} : { homeThreadId: input.homeThreadId }),
     ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
     ...(input.archived === undefined ? {} : { archived: input.archived }),
   });
+});
+
+/** Starts the thread a project is run from. It opens idle, so its first turn already has the role. */
+export const createProjectHome = Effect.fn("EnvironmentCommands.createProjectHome")(function* (
+  input: CreateProjectHomeInput,
+) {
+  yield* request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+    commandId: yield* allocateCommandId(input),
+    creationSource: input.creationSource ?? "web",
+    threadId: input.threadId,
+    projectId: input.projectId,
+    title: input.title,
+    modelSelection: input.modelSelection,
+    runtimeMode: input.runtimeMode,
+    interactionMode: "default",
+    workspaceStrategy: { type: "root" },
+  });
+  return yield* updateProject({ projectId: input.projectId, homeThreadId: input.threadId });
 });
 
 export const deleteProject = Effect.fn("EnvironmentCommands.deleteProject")(function* (

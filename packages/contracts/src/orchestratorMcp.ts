@@ -35,23 +35,28 @@ import {
   ThreadLinkedPullRequest,
   ThreadPullRequestKey,
   ThreadPullRequestLinkSource,
+  ThreadPullRequestLink,
 } from "./threadPullRequest.ts";
 import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
-  ThreadGroup,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2FileOperation,
   OrchestrationV2LinkedSender,
+  OrchestrationV2MovedFrom,
   OrchestrationV2RunStatus,
+  OrchestrationV2ThreadHandoffRepository,
   OrchestrationV2ThreadShell,
   OrchestrationV2TurnItemStatus,
-  type OrchestrationV2ThreadHandoff,
+  ThreadGroup,
   isProviderNativeSubagentThread,
+  type OrchestrationV2ThreadHandoff,
 } from "./orchestrationV2.ts";
+import { PROJECT_TRACKED_FOLDERS_MAX } from "./project.ts";
+import { ProjectMoveRecord } from "./projectMove.ts";
 import {
   ProviderOptionSelection,
   ProviderOptionSelections,
@@ -566,6 +571,18 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
   threads: Schema.Array(OrchestratorMcpThreadListRow),
   nextCursor: Schema.NullOr(NonNegativeInt),
   total: NonNegativeInt,
+  /** For a project hub: the project's threads on other machines, or why one does not say. */
+  elsewhere: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        environmentId: EnvironmentId,
+        label: Schema.String,
+        projectId: ProjectId,
+        threads: Schema.Array(OrchestratorMcpThreadListRow),
+        problem: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
 });
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
 
@@ -971,6 +988,28 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
       snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
     }),
   ),
+  /**
+   * The same for a thread of a project of several repositories, one entry each. They land in one
+   * new task folder. Not together with `bundle` or `scratch`.
+   */
+  repositories: Schema.optional(
+    Schema.Array(OrchestrationV2ThreadHandoffRepository).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX),
+    ),
+  ),
+  /** The thread becomes the project's main thread here. Needs a link with full access. */
+  home: Schema.optional(Schema.Literal(true)),
+  /** With `home`: an upload of the project folder's own files. None that is here is replaced. */
+  files: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  /** With `home`: how the project's move goes, which this thread then shows. */
+  projectMove: Schema.optional(ProjectMoveRecord),
+  /** The thread's pull requests. What is known about each is read again here. */
+  pullRequests: Schema.optional(
+    Schema.Array(ThreadPullRequestLink.mapFields(Struct.omit(["snapshot", "stack"]))).check(
+      Schema.isMaxLength(200),
+    ),
+  ),
   // Older receivers reject unknown top-level arguments, but silently discard nested fields.
   subagentBranches: Schema.optional(
     Schema.Array(
@@ -985,6 +1024,8 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
   messageContext: Schema.optional(Schema.Boolean),
   /** Sent as the thread's first message here, so its agent picks up where it left off. */
   continuationPrompt: Schema.optional(OrchestratorMcpPrompt),
+  /** It had nothing to do: the prompt joins its history and starts no turn. */
+  idle: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestratorMcpThreadImportInput = typeof OrchestratorMcpThreadImportInput.Type;
 
@@ -1007,6 +1048,7 @@ export const OrchestratorMcpThreadImportResult = Schema.Struct({
   /** False when this import already happened; the thread is returned as it is. */
   created: Schema.Boolean,
   runId: Schema.NullOr(RunId),
+  renamedBranches: Schema.optional(OrchestrationV2MovedFrom.fields.renamedBranches.schema),
 });
 export type OrchestratorMcpThreadImportResult = typeof OrchestratorMcpThreadImportResult.Type;
 
@@ -1055,6 +1097,23 @@ export const OrchestratorMcpThreadHandoffInput = Schema.Struct({
     OrchestratorMcpPrompt.annotate({
       description: "What is left to do.",
     }),
+  ),
+  threadIds: Schema.optional(
+    Schema.Array(ThreadId).check(Schema.isMinLength(1), Schema.isMaxLength(100)).annotate({
+      description: "Hub only: move just these threads. Omit to move the whole project with you.",
+    }),
+  ),
+  stay: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        reason: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+      }),
+    )
+      .check(Schema.isMaxLength(100))
+      .annotate({
+        description: "Hub only: threads that must not move, such as one using the iOS simulator.",
+      }),
   ),
 });
 export type OrchestratorMcpThreadHandoffInput = typeof OrchestratorMcpThreadHandoffInput.Type;

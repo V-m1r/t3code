@@ -2,6 +2,7 @@ import type { WorkflowAgentCounts } from "@t3tools/shared/orchestrationV2Pending
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
 import { getProjectionArrayReplacementIndex } from "../state/orchestrationV2Projection.ts";
 import type { CutOffRun, ThreadHistoryRow } from "../state/threadHistoryMerge.ts";
+import { handoffRequestWording } from "../handoffRequest.ts";
 import { linkRequestTargetName } from "../linkRequest.ts";
 import {
   selectRetainedTurnFoldAssistantIds,
@@ -816,7 +817,7 @@ function itemSummary(
     case "feedback_request":
       return resolve(msg("Feedback for the T3 team"));
     case "handoff_request":
-      return resolve(msg("Move this thread"));
+      return handoffRequestWording(item, resolve).title;
     case "link_request":
       return resolve(msg`Link ${{ target: linkRequestTargetName(item, resolve) }}`);
     case "dynamic_tool": {

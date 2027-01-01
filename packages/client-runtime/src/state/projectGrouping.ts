@@ -317,7 +317,8 @@ export function resolveGroupDefaultProject<TProject extends EnvironmentProject>(
 /**
  * `project`'s group on each machine that has a member of it: `project` on its own machine and the
  * machine's first member elsewhere. With `sameFolder`, for an unsent chat that may move there, an
- * open member at `project`'s folder of the repository comes before that first member.
+ * open member at `project`'s folder of the repository comes before that first member. A project
+ * that has copies is on their machines, and nowhere else.
  */
 export function selectGroupProjectPerEnvironment<TProject extends EnvironmentProject>(
   project: TProject,
@@ -325,6 +326,14 @@ export function selectGroupProjectPerEnvironment<TProject extends EnvironmentPro
   settings: ProjectGroupingSettings,
   options: { readonly sameFolder: boolean },
 ): TProject[] {
+  const { copies } = project;
+  if (copies !== undefined) {
+    const isCopy = (candidate: TProject) =>
+      copies.some(
+        (copy) => copy.environmentId === candidate.environmentId && copy.projectId === candidate.id,
+      );
+    return [project, ...projects.filter(isCopy)];
+  }
   const groupKey = deriveLogicalProjectKeyFromSettings(project, settings);
   const rankFolder = options.sameFolder ? repositoryFolderMatcher(project) : null;
   const picked = new Map<EnvironmentId, { readonly project: TProject; readonly rank: number }>([

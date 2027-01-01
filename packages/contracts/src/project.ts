@@ -1,10 +1,15 @@
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
-import { RepositoryIdentity, ThreadEnvMode } from "./environment.ts";
+import {
+  ExecutionEnvironmentPlatformOs,
+  RepositoryIdentity,
+  ThreadEnvMode,
+} from "./environment.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
   CommandId,
+  EnvironmentId,
   ForwardCompatibleUnion,
   isUnknownUnionMember,
   IsoDateTime,
@@ -48,6 +53,11 @@ export const ProjectScript = Schema.Struct({
 export type ProjectScript = typeof ProjectScript.Type;
 
 export const PROJECT_TRACKED_FOLDERS_MAX = 128;
+export const PROJECT_INSTRUCTIONS_MAX_LENGTH = 16_000;
+
+const ProjectInstructions = Schema.String.check(
+  Schema.isMaxLength(PROJECT_INSTRUCTIONS_MAX_LENGTH),
+);
 
 /**
  * A folder the project works in besides its home folder. Paths are absolute and only mean
@@ -178,6 +188,20 @@ export const ReceivedProjectIcon = ForwardCompatibleUnion(projectIconMembers, "k
   ),
 );
 
+/** The same project on another machine. */
+export const ProjectCopy = Schema.Struct({
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  label: Schema.String,
+  /** What it runs, so an agent knows which one has the iOS simulator. */
+  os: Schema.optionalKey(ExecutionEnvironmentPlatformOs),
+  /** The project's main thread, when it is on that machine. */
+  homeThreadId: Schema.NullOr(ThreadId),
+});
+export type ProjectCopy = typeof ProjectCopy.Type;
+
+export const ProjectCopies = Schema.Array(ProjectCopy);
+
 export const Project = Schema.Struct({
   id: ProjectId,
   title: TrimmedNonEmptyString,
@@ -192,6 +216,12 @@ export const Project = Schema.Struct({
   scripts: Schema.Array(ProjectScript),
   // Absent from older servers; that means a single-folder project.
   trackedFolders: Schema.optional(ProjectTrackedFolders),
+  /** Sent to every agent session in the project. */
+  instructions: Schema.optional(Schema.String),
+  /** The thread that takes requests for the whole project and starts threads for them. */
+  homeThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  /** Absent while the project is on this machine only. Written by moves, never by clients. */
+  copies: Schema.optional(ProjectCopies),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
@@ -213,6 +243,7 @@ export const ProjectCreatePayload = Schema.Struct({
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   scripts: Schema.optional(Schema.Array(ProjectScript)),
   trackedFolders: Schema.optional(ProjectAddedFolders),
+  instructions: Schema.optional(ProjectInstructions),
 });
 export type ProjectCreatePayload = typeof ProjectCreatePayload.Type;
 
@@ -230,6 +261,10 @@ export const ProjectUpdatePayload = Schema.Struct({
       description: "Extra folders by absolute path. Replaces the whole list.",
     }),
   ),
+  instructions: Schema.optional(
+    ProjectInstructions.annotate({ description: "Sent to every agent in the project." }),
+  ),
+  homeThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   pinned: Schema.optional(Schema.Boolean),
   archived: Schema.optional(
     Schema.Boolean.annotate({
