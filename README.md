@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **Unofficial fork.** This branch is one person's independent fork of the T3 Code source code. It is not made, endorsed or supported by T3 Tools, Inc., and it is not an official version of T3 Code. For the real thing, go to [t3.codes](https://t3.codes). What this fork adds is described in [Run a project from one conversation](./docs/user/multi-repo-projects.md#run-a-project-from-one-conversation).
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />

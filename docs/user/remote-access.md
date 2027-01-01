@@ -78,6 +78,8 @@ Update both machines. Finish or stop subagents. On an idle thread choose **Conti
 
 The original becomes read-only. Recent messages travel with the thread. Recreate scheduled tasks on the destination.
 
+A project that is run from a main thread moves as a whole: see [Run a project on two machines](./multi-repo-projects.md#run-a-project-on-two-machines).
+
 - **Git** needs a commit. A new worktree receives unpushed commits, edits and new files. Ignored files stay behind. Push first for transfers over 50 MB. An already checked-out branch gives you a detached checkout. A divergent destination branch can block the move.
 - Commit and push submodule edits and changed Git LFS content first. Commit parent gitlink changes or avoid **Skip** on the destination. Stage LFS renames, copies and deletions. LFS files arrive as pointers and need Git LFS and a trusted endpoint. LFS inside submodules can't move.
 - **No project** allows 10,000 entries and 50 MiB. Ignored files, `.env` variants and `node_modules` stay behind. Links, nested repositories, special files and incompatible names can block transfer.
