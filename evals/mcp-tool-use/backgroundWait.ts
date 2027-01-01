@@ -41,6 +41,7 @@ import * as ThreadHandoff from "../../apps/server/src/peer/handoff/ThreadHandoff
 import * as PeerLinks from "../../apps/server/src/peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../apps/server/src/peer/RemoteDelegation.ts";
 import * as SqlitePersistence from "../../apps/server/src/persistence/Sqlite.ts";
+import * as ProjectService from "../../apps/server/src/project/ProjectService.ts";
 import * as ServerSettings from "../../apps/server/src/serverSettings.ts";
 
 const threadId = ThreadId.make("mcp-tool-use-eval");
@@ -123,6 +124,7 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
         ),
       ),
       Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+      Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
       Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
     ),
   );

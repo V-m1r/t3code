@@ -256,7 +256,10 @@ function pullRequestSettles(
 export function isAutoSettlementCandidate(
   thread: Omit<ProjectionStore.ProjectionSettlementCandidate, "latestResumingMessageAt">,
   nowMs: number,
+  /** Projects' home threads: a project stays open however long its conversation rests. */
+  homeThreadIds?: ReadonlySet<ThreadId | null | undefined>,
 ): boolean {
+  if (homeThreadIds?.has(thread.id)) return false;
   if (thread.archivedAt !== null || thread.settledOverride === "settled") return false;
   if (
     thread.settledOverride === "active" &&
@@ -481,7 +484,12 @@ export const make = Effect.gen(function* () {
     const automaticSettlementEnabled = autoSettlementConfigured(settings);
     const threads = yield* projections.getSettlementCandidates(threadId);
     if (threads.length === 0) return;
-    let projectShells = threadId === undefined ? yield* projectStore.listShells() : [];
+    let projectShells = yield* projectStore.listShells(
+      threadId === undefined
+        ? undefined
+        : { projectIds: [...new Set(threads.map((thread) => thread.projectId))] },
+    );
+    const homeThreadIds = new Set(projectShells.map((project) => project.homeThreadId));
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     for (const [key, readAtMs] of quietOpenReadAt) {
       if (nowMs - readAtMs >= QUIET_SYNC_INTERVAL_MS) quietOpenReadAt.delete(key);
@@ -490,7 +498,7 @@ export const make = Effect.gen(function* () {
     const candidates = threads.filter(
       (thread) =>
         (automaticSettlementEnabled || settlesWithoutTimer(thread)) &&
-        isAutoSettlementCandidate(thread, nowMs),
+        isAutoSettlementCandidate(thread, nowMs, homeThreadIds),
     );
 
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.

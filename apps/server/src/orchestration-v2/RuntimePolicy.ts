@@ -1,7 +1,11 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import {
+  isDelegatedAppThread,
+  isListedThreadLineage,
+  OrchestrationV2AppThread,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isRuntimeModeAbove, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
@@ -9,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -16,6 +21,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import { readProjectPromptHistory } from "./projectPromptHistory.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
@@ -134,9 +140,11 @@ export const layerFromProjectStore: Layer.Layer<
   | ServerSettings.ServerSettingsService
   | WorkspaceFolders.WorkspaceFolders
   | AgentSourceControlEnvironment.AgentSourceControlEnvironment
+  | SqlClient.SqlClient
 > = Layer.effect(
   RuntimePolicyV2,
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const projects = yield* ProjectStore.ProjectStoreV2;
     const agentEnvironment = yield* AgentSourceControlEnvironment.AgentSourceControlEnvironment;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
@@ -153,31 +161,17 @@ export const layerFromProjectStore: Layer.Layer<
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        const cwd =
-          input.thread.worktreePath ??
-          (yield* projects.get(input.thread.projectId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new RuntimePolicyResolveError({
-                  projectId: input.thread.projectId,
-                  providerInstanceId: input.modelSelection.instanceId,
-                  cause,
-                }),
-            ),
-            Effect.flatMap(
-              Option.match({
-                onNone: () =>
-                  Effect.fail(
-                    new RuntimePolicyResolveError({
-                      projectId: input.thread.projectId,
-                      providerInstanceId: input.modelSelection.instanceId,
-                      cause: "Project not found.",
-                    }),
-                  ),
-                onSome: (project) => Effect.succeed(project.workspaceRoot),
-              }),
-            ),
-          ));
+        const resolveError = (cause: unknown) =>
+          new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            cause,
+          });
+        const project = Option.getOrUndefined(
+          yield* projects.get(input.thread.projectId).pipe(Effect.mapError(resolveError)),
+        );
+        const cwd = input.thread.worktreePath ?? project?.workspaceRoot;
+        if (cwd === undefined) return yield* resolveError("Project not found.");
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
@@ -214,9 +208,46 @@ export const layerFromProjectStore: Layer.Layer<
         const [workspace, environment] = yield* Effect.all([readWorkspace, readEnvironment], {
           concurrency: 2,
         });
+        const isHome = project?.homeThreadId === input.thread.id;
+        const hasHome =
+          !isHome &&
+          project !== undefined &&
+          (project.homeThreadId !== null ||
+            project.copies.some((copy) => copy.homeThreadId !== null)) &&
+          // A delegated task answers the thread that started it.
+          isListedThreadLineage(input.thread.lineage) &&
+          !isDelegatedAppThread(input.thread);
+        const hasInstructions = project !== undefined && project.instructions.trim() !== "";
+        const before = yield* readProjectPromptHistory(input.thread).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.mapError(resolveError),
+        );
+        const wasHome = !isHome && before.wasHome;
+        const { instructionsChanged } = before;
+        const projectContext =
+          project !== undefined &&
+          (isHome || hasHome || hasInstructions || wasHome || instructionsChanged)
+            ? {
+                title: project.title,
+                instructions: project.instructions,
+                isHome,
+                ...(hasHome ? { hasHome } : {}),
+                ...(isHome && project.copies.length > 0 ? { copies: project.copies } : {}),
+                ...(wasHome ? { wasHome } : {}),
+                ...(instructionsChanged ? { instructionsChanged } : {}),
+              }
+            : undefined;
         return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           ...policy,
-          ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
+          ...(projectContext === undefined && (workspace?.folders.length ?? 0) === 0
+            ? {}
+            : {
+                workspace: {
+                  folders: workspace?.folders ?? [],
+                  extraRoots: workspace?.extraRoots ?? [],
+                  ...(projectContext === undefined ? {} : { project: projectContext }),
+                },
+              }),
           ...(Object.keys(environment).length === 0 ? {} : { environment }),
         });
       }),

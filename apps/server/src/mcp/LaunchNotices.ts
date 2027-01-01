@@ -6,6 +6,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -18,9 +19,11 @@ import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { answerIt } from "../peer/remoteQuestion.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 
 const NOTICE_WAIT = Duration.hours(24);
@@ -49,15 +52,20 @@ interface StoredNotice extends LaunchNotice {
 }
 
 /**
- * For `notifyOnCompletion`: sends one message to the caller once the launch's first run and the
- * work it delegated end. Pending notices are stored, so a restart waits for them again. A failed
- * read or write is retried until the notice expires; a refusal drops it.
+ * For `notifyOnCompletion`, and for a project's home without it: sends one message to the caller
+ * once the launch's first run and the work it delegated end. Pending notices are stored, so a
+ * restart waits for them again. A failed read or write is retried until the notice expires; a
+ * refusal drops it.
  */
 export class LaunchNotices extends Context.Service<
   LaunchNotices,
   {
     /** Returns once the notice is stored. Asking again for the same run sends no second message. */
-    readonly watch: (notice: LaunchNotice) => Effect.Effect<void>;
+    readonly watch: (
+      notice: LaunchNotice,
+      /** False when the caller did not ask. Only a project's home then gets one. */
+      asked?: boolean,
+    ) => Effect.Effect<void>;
   }
 >()("t3/mcp/LaunchNotices") {}
 
@@ -67,6 +75,7 @@ const noticeKey = (notice: LaunchNotice) =>
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const projects = yield* ProjectStore.ProjectStoreV2;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
@@ -84,6 +93,36 @@ const make = Effect.gen(function* () {
             : caller,
         ),
       );
+
+  const isHome = Effect.fnUntraced(function* (callerId: ThreadId) {
+    const caller = yield* threads.getThreadShell(callerId);
+    if (caller === null) return false;
+    const project = Option.getOrUndefined(yield* projects.get(caller.projectId));
+    return project?.homeThreadId === callerId;
+  });
+
+  /** A home hears of a question on another machine while it is open. Here ProjectHomeReactor tells it. */
+  const tellQuestion = (notice: StoredNotice, environmentId: EnvironmentId, requestId: string) => {
+    const key = `${noticeKey(notice)}:${requestId}`;
+    const { threadId } = notice;
+    return threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`server:launch-notice:${key}`),
+      threadId: notice.callerId,
+      messageId: MessageId.make(`message:launch-notice:${key}`),
+      text: `The thread you launched, ${notice.link ?? threadId}, is waiting for an answer.\n${answerIt(environmentId, threadId, requestId)}`,
+      notification: {
+        source: { kind: "system", launchedThreadId: threadId },
+        threads: [{ threadId, environmentId }],
+        outcome: "updated",
+        summary: "Launched thread has a question",
+      },
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+  };
 
   /** How the launch ended, or undefined when it outlasted the wait. */
   const awaitEnd = Effect.fn("LaunchNotices.awaitEnd")(function* (notice: StoredNotice) {
@@ -107,8 +146,11 @@ const make = Effect.gen(function* () {
     }
     const caller = yield* readCaller(notice.callerId);
     if (caller === undefined) return undefined;
-    const result = yield* forwarding
-      .waitForThread(
+    const { environmentId } = notice;
+    const hearsQuestions = (yield* isHome(notice.callerId)) && !(yield* isToldAsHome(notice));
+    let questions: ReadonlyArray<string> = [];
+    const result = yield* Effect.suspend(() =>
+      forwarding.waitForThread(
         {
           environmentId: hereId,
           requestNamespace: `launch-notice:${notice.callerId}`,
@@ -121,31 +163,71 @@ const make = Effect.gen(function* () {
           capabilities: new Set(["orchestration"]),
           issuedAt: 0,
         },
-        notice.environmentId,
+        environmentId,
         { ...wait, timeoutMs: REMOTE_WAIT_MS },
-      )
-      .pipe(
-        Effect.repeat({
-          while: (waited) => waited.timedOut,
-          schedule: Schedule.spaced("1 second"),
-        }),
-        // Every other code is a refusal no retry changes. This one is also how a machine that is
-        // restarting or out of reach reads.
-        Effect.retry({
-          schedule: retryBackoff,
-          while: (error) => error.code === "orchestration_error",
-        }),
-        Effect.timeoutOption(remaining),
-      );
+        // The wait then also returns when the open questions are not these.
+        hearsQuestions ? canonicalJsonDigest(questions.toSorted()) : undefined,
+      ),
+    ).pipe(
+      Effect.tap(({ pendingQuestionRequestIds: open }) => {
+        if (open === undefined) return Effect.void;
+        const fresh = open.filter((id) => !questions.includes(id));
+        questions = open;
+        return Effect.forEach(fresh, (id) => tellQuestion(notice, environmentId, id));
+      }),
+      Effect.repeat({
+        while: (waited) =>
+          waited.timedOut ||
+          (waited.pendingQuestionRequestIds !== undefined && waited.resultRun === undefined),
+        schedule: Schedule.spaced("1 second"),
+      }),
+      // Every other code is a refusal no retry changes. This one is also how a machine that is
+      // restarting or out of reach reads.
+      Effect.retry({
+        schedule: retryBackoff,
+        while: (error) =>
+          error._tag === "OrchestratorMcpFailure" && error.code === "orchestration_error",
+      }),
+      Effect.timeoutOption(remaining),
+    );
     return Option.match(result, {
       onNone: () => undefined,
       onSome: (waited) => waited.resultRun?.status ?? waited.status,
     });
   });
 
+  /** ProjectHomeReactor tells a home how each run in its project ended, asked for or not. */
+  const isToldAsHome = Effect.fnUntraced(function* (notice: StoredNotice) {
+    if (notice.environmentId !== null) {
+      // The copy there tells the main thread itself.
+      const caller = yield* threads.getThreadShell(notice.callerId);
+      if (caller === null) return false;
+      const project = Option.getOrUndefined(yield* projects.get(caller.projectId));
+      return (
+        project?.homeThreadId === notice.callerId &&
+        project.copies.some(
+          (copy) =>
+            copy.environmentId === notice.environmentId && copy.projectId === notice.projectId,
+        )
+      );
+    }
+    const { thread } = yield* threads.getThreadRecords(notice.threadId, []);
+    const project = Option.getOrUndefined(yield* projects.get(thread.projectId));
+    if (project === undefined) return false;
+    if (project.homeThreadId === notice.callerId) return true;
+    // In a project with a home of its own, that one is told instead.
+    return (
+      project.homeThreadId === null &&
+      project.copies.every((copy) => copy.homeThreadId === null) &&
+      thread.launchedFrom?.threadId === notice.callerId &&
+      (yield* isHome(notice.callerId))
+    );
+  });
+
   const deliver = Effect.fn("LaunchNotices.deliver")(function* (notice: StoredNotice) {
     const status = yield* awaitEnd(notice);
     if (status === undefined || (yield* readCaller(notice.callerId)) === undefined) return;
+    if (yield* isToldAsHome(notice)) return;
     const { environmentId, threadId } = notice;
     // Stable ids make a second delivery of the same notice a replay.
     const key = noticeKey(notice);
@@ -201,10 +283,13 @@ const make = Effect.gen(function* () {
       Effect.asVoid,
     );
 
-  const watch: LaunchNotices["Service"]["watch"] = Effect.fn("LaunchNotices.watch")(
-    function* (notice) {
-      const expiresAt = DateTime.formatIso(DateTime.addDuration(yield* DateTime.now, NOTICE_WAIT));
-      yield* sql`
+  const watch: LaunchNotices["Service"]["watch"] = Effect.fn("LaunchNotices.watch")(function* (
+    notice,
+    asked = true,
+  ) {
+    if (!asked && !(yield* isHome(notice.callerId).pipe(Effect.orElseSucceed(() => false)))) return;
+    const expiresAt = DateTime.formatIso(DateTime.addDuration(yield* DateTime.now, NOTICE_WAIT));
+    yield* sql`
         INSERT INTO launch_notices (
           notice_key, caller_thread_id, environment_id, thread_id, project_id, run_id, link,
           expires_at
@@ -214,12 +299,11 @@ const make = Effect.gen(function* () {
         )
         ON CONFLICT (notice_key) DO NOTHING
       `.pipe(
-        // The launch already happened, so it is not failed for this; only a restart loses the notice.
-        Effect.ignoreCause({ log: true }),
-      );
-      yield* follow({ ...notice, expiresAt });
-    },
-  );
+      // The launch already happened, so it is not failed for this; only a restart loses the notice.
+      Effect.ignoreCause({ log: true }),
+    );
+    yield* follow({ ...notice, expiresAt });
+  });
 
   yield* forkParked(
     sql<StoredNotice>`

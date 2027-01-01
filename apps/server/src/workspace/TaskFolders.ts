@@ -75,6 +75,8 @@ import { withWorkspaceLease } from "./workspaceLease.ts";
 // Each worktree is a checkout: enough at once to finish four repositories together, few enough
 // to leave Git's server-wide process slots to running threads.
 const REPOSITORY_CONCURRENCY = 4;
+/** A project can track 128 folders; an error lists only so many of them. */
+const REPOSITORY_CHOICES_MAX = 20;
 const LAYOUT_COMMAND_TIMEOUT_MS = 600_000;
 
 /** What a new task folder will hold, decided before anything is created. */
@@ -209,6 +211,28 @@ export class TaskFolders extends Context.Service<
         }>;
       },
       TaskFolderError
+    >;
+    /**
+     * A task folder for a thread that arrives from another machine: `apply` makes each checkout at
+     * the path it is given, from what that machine sent. A failure removes what this call created.
+     */
+    readonly receive: <E>(input: {
+      readonly projectId: ProjectId;
+      /** Only names the folder: every repository arrives on the branch it left on. */
+      readonly name: string;
+      readonly repositories: ReadonlyArray<{
+        readonly path: string;
+        readonly name: string;
+        readonly apply: (
+          worktreePath: string,
+        ) => Effect.Effect<
+          { readonly worktreePath: string; readonly undo: Effect.Effect<void> },
+          E
+        >;
+      }>;
+    }) => Effect.Effect<
+      { readonly taskFolder: TaskFolder; readonly undo: Effect.Effect<void> },
+      TaskFolderError | E
     >;
     /**
      * The worktree an existing thread asks for in its project folder: a task folder with the
@@ -800,9 +824,28 @@ const make = Effect.gen(function* () {
         .map((folder) => folder.path);
     } else {
       const selected = new Map<string, ProjectTrackedFolder>();
+      const sharesName = (folder: ProjectTrackedFolder) =>
+        tracked.some((other) => other !== folder && other.name === folder.name);
+      const choices = () => {
+        const listed = tracked
+          .slice(0, REPOSITORY_CHOICES_MAX)
+          .map((folder) => (sharesName(folder) ? folder.path : folder.name));
+        const more = tracked.length - listed.length;
+        return listed.length === 0
+          ? ""
+          : ` Choose from: ${listed.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
+      };
       for (const requested of input.repositories) {
         const requestedPath = path.resolve(requested.path);
-        const folder = classified.find((candidate) => sameFolder(candidate.path, requestedPath));
+        const named = tracked.filter((candidate) => candidate.name === requested.path);
+        const atPath = classified.find((candidate) => sameFolder(candidate.path, requestedPath));
+        if (named.length > 1) {
+          return yield* new TaskFolderError({
+            operation: "plan",
+            detail: `Project "${project.title}" has ${named.length} repositories named "${requested.path}". Give the full path of one: ${named.map((folder) => folder.path).join(", ")}.`,
+          });
+        }
+        const folder = atPath ?? named[0];
         // A submodule comes with its repository's worktree; clients cannot tell one apart.
         if (folder?.submodule === true) continue;
         if (folder === undefined || !folder.git || folder.path === projectRoot) {
@@ -810,7 +853,7 @@ const make = Effect.gen(function* () {
             operation: "plan",
             detail:
               folder === undefined
-                ? `"${requested.path}" is not a tracked folder of project "${project.title}".`
+                ? `"${requested.path}" is not a tracked folder of project "${project.title}".${choices()}`
                 : `"${requested.path}" is not a Git repository, so it cannot get a worktree.`,
           });
         }
@@ -1737,6 +1780,85 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const receive: TaskFolders["Service"]["receive"] = Effect.fn("TaskFolders.receive")(
+    function* (input) {
+      const taskPlan = yield* plan({
+        projectId: input.projectId,
+        repositories: input.repositories.map((repository) => ({ path: repository.path })),
+      });
+      if (taskPlan === null || taskPlan.projectIsRepository) {
+        return yield* new TaskFolderError({
+          operation: "create",
+          detail: "The project here does not join these repositories.",
+        });
+      }
+      if (taskPlan.laysOutFolder) {
+        return yield* new TaskFolderError({
+          operation: "create",
+          detail: `The project here lays out its worktrees with its own command (worktreeLayout in ${T3_PROJECT_FILE_NAME}), which cannot take in work from another machine.`,
+        });
+      }
+      const root = yield* allocateRoot(taskPlan, input.name);
+      failedCreations.delete(root);
+      const empty: TaskFolder = {
+        root,
+        projectId: taskPlan.projectId,
+        projectRoot: taskPlan.projectRoot,
+        anchor: taskPlan.anchor,
+        projectPath: path.join(root, path.relative(taskPlan.anchor, taskPlan.projectRoot)),
+        projectIsWorktree: false,
+        repositories: [],
+      };
+      const created: TaskFolderRepository[] = [];
+      const undos: Array<Effect.Effect<void>> = [];
+      const undo = Effect.suspend(() =>
+        Effect.forEach(undos.splice(0).toReversed(), (step) => step, { discard: true }),
+      ).pipe(
+        // What an undo could not remove stays recorded, so storage cleanup still knows it.
+        Effect.andThen(
+          Effect.filter(created, (repository) => exists(repository.worktreePath)).pipe(
+            Effect.flatMap((left) =>
+              removeLocked(
+                { ...empty, repositories: left },
+                { force: true, forget: true, projectCommands: "request-not-permitted" },
+              ),
+            ),
+          ),
+        ),
+        Effect.ignoreCause({ log: true }),
+      );
+      return yield* Effect.gen(function* () {
+        // Recorded before any checkout, so an interrupted arrival is still found and removed.
+        yield* store.put(empty);
+        yield* linkFolder(
+          taskPlan.projectRoot,
+          empty.projectPath,
+          taskPlan.trackedRepositories,
+        ).pipe(Effect.mapError(fail("create", "Could not link the project's folder")));
+        // Outer repositories first: one can hold another.
+        for (const repository of input.repositories.toSorted(
+          (left, right) => depth(left.path) - depth(right.path),
+        )) {
+          const worktreePath = mapped(empty, repository.path);
+          yield* fileSystem
+            .makeDirectory(path.dirname(worktreePath), { recursive: true })
+            .pipe(Effect.mapError(fail("create", "Could not make the thread's folder")));
+          const applied = yield* repository.apply(worktreePath);
+          undos.push(applied.undo);
+          if (applied.worktreePath !== worktreePath) {
+            return yield* new TaskFolderError({
+              operation: "create",
+              detail: `Something is already where the ${repository.name} checkout belongs.`,
+            });
+          }
+          created.push({ repositoryPath: repository.path, worktreePath, name: repository.name });
+          yield* store.put({ ...empty, repositories: [...created] });
+        }
+        return { taskFolder: { ...empty, repositories: [...created] }, undo };
+      }).pipe(Effect.onError(() => undo));
+    },
+  );
+
   /** The project's setting for where new worktrees start. */
   const startsFromOrigin = (operation: TaskFolderError["operation"], projectId: ProjectId) =>
     settings.getSettings.pipe(
@@ -2266,6 +2388,7 @@ const make = Effect.gen(function* () {
   return TaskFolders.of({
     plan,
     create,
+    receive,
     createForProjectFolder,
     addRepository,
     find: store.findContaining,

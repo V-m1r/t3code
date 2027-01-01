@@ -59,6 +59,7 @@ import {
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PlanArtifact,
   type OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2LatestVisibleMessageSummary,
   type OrchestrationV2PendingRuntimeRequestSummary,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ContextHandoff,
@@ -143,6 +144,7 @@ import {
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
+import { isProjectHomeNotice, PROJECT_HOME_NOTICE_ID_PREFIX } from "./NotificationMailbox.ts";
 import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
   OPEN_REMOTE_DELEGATED_TASK,
@@ -190,8 +192,10 @@ import {
   type ThreadHistoryPrefix,
   type TurnFoldCandidateRun,
 } from "./threadHistoryPaging.ts";
+import { reportLine } from "./reportLine.ts";
 import { resumingMessageCondition } from "./resumingMessage.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import { isSilentReply, NO_REPLY_TEXT } from "@t3tools/shared/projectHome";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
   "ProjectionStoreApplyEventError",
@@ -2017,6 +2021,7 @@ type ShellThreadRow = {
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
   readonly has_actionable_proposed_plan: number;
+  readonly latest_report_json: string | null;
 };
 
 type ShellForkRow = {
@@ -2272,6 +2277,15 @@ const overlayThreadUpdatedAt = <T extends { readonly updatedAt: DateTime.Utc }>(
     : { ...thread, updatedAt };
 };
 
+const decodeLatestReport = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      id: OrchestrationV2LatestVisibleMessageSummary.fields.id,
+      text: Schema.String,
+      updatedAt: Schema.DateTimeUtcFromString,
+    }),
+  ),
+);
 const decodeThreadRow = (row: ThreadPayloadRow) =>
   decodeThreadPayload(row.payload_json).pipe(
     Effect.map((thread) => overlayThreadUpdatedAt(thread, row.updated_at)),
@@ -2903,7 +2917,8 @@ export function threadShellFromProjection(
     pendingRuntimeRequest,
     pendingGuestMessageCount: pendingGuestMessageCount(projection.thread.guestShare),
     // Thread detail owns message bodies. Keeping them out of shell rows makes
-    // initial hydration and streaming updates independent of transcript size.
+    // initial hydration and streaming updates independent of transcript size. Only a stored
+    // project's main conversation carries one line of its last answer.
     latestVisibleMessage: null,
     latestUserMessageAt: latestUserMessage?.updatedAt ?? null,
     latestUserAuthoredMessageAt,
@@ -3014,8 +3029,9 @@ function isBackgroundWakeRunForShell(
 }
 
 /**
- * A scheduled task run that completed and said nothing: no text, attachment, steer, output,
- * sent message or rendered page.
+ * A scheduled task run, or a project home's turn about another thread, that completed and said
+ * nothing: no text, attachment, steer, output, sent message or rendered page. More such news
+ * joining the home's turn is no steer.
  */
 export function isQuietRunForShell(
   run: OrchestrationV2ThreadProjection["runs"][number],
@@ -3025,13 +3041,16 @@ export function isQuietRunForShell(
     run.status === "completed" &&
     run.output === undefined &&
     projection.messages.some(
-      (message) => message.id === run.userMessageId && message.scheduledTaskId !== undefined,
+      (message) =>
+        message.id === run.userMessageId &&
+        (message.scheduledTaskId !== undefined || isProjectHomeNotice(message)),
     ) &&
     !projection.messages.some(
       (message) =>
         message.runId === run.id &&
         message.id !== run.userMessageId &&
-        (message.text.trim() !== "" || message.attachments.length > 0),
+        !isProjectHomeNotice(message) &&
+        (!isSilentReply(message.text) || message.attachments.length > 0),
     ) &&
     !projection.turnItems.some(
       (item) =>
@@ -3100,6 +3119,7 @@ type ShellThreadState = {
   readonly lastErrorCode: OrchestrationV2ThreadShell["lastErrorCode"];
   readonly usageLimitResetAt: OrchestrationV2ThreadShell["usageLimitResetAt"];
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
+  readonly latestVisibleMessage: OrchestrationV2LatestVisibleMessageSummary | null;
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
@@ -3200,7 +3220,7 @@ function shellFromState(input: {
     usageLimitResetAt: input.state.usageLimitResetAt,
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
     pendingGuestMessageCount: pendingGuestMessageCount(input.state.thread.guestShare),
-    latestVisibleMessage: null,
+    latestVisibleMessage: input.state.latestVisibleMessage,
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
@@ -13637,6 +13657,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       )`;
     };
 
+    // Mirrors isProjectHomeNotice.
+    const isHomeNoticeMessage = (alias: string) =>
+      sql`substr(${sql.literal(`${alias}.message_id`)}, 1, ${PROJECT_HOME_NOTICE_ID_PREFIX.length}) = ${PROJECT_HOME_NOTICE_ID_PREFIX}`;
     // Mirrors isQuietRunForShell up to the tool check, which quietRunFromToolsJson finishes.
     // NULL when the run is not a quiet candidate, else a JSON array of its possible tool replies.
     // A sent message or rendered page always sets inline_work_output, and the markers keep
@@ -13650,15 +13673,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND EXISTS (
             SELECT 1 FROM orchestration_v2_projection_messages prompt
             WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
-              AND json_extract(prompt.payload_json, '$.scheduledTaskId') IS NOT NULL
+              AND (
+                json_extract(prompt.payload_json, '$.scheduledTaskId') IS NOT NULL
+                OR ${isHomeNoticeMessage("prompt")}
+              )
           )
         ) THEN NULL
         WHEN EXISTS (
           SELECT 1 FROM orchestration_v2_projection_messages said
           WHERE said.run_id = ${run}.run_id
             AND said.message_id <> json_extract(${run}.payload_json, '$.userMessageId')
+            AND NOT ${isHomeNoticeMessage("said")}
             AND (
-              ${trimmedMessageText("said")} <> ''
+              ${trimmedMessageText("said")} NOT IN ('', ${NO_REPLY_TEXT})
               OR coalesce(json_array_length(said.payload_json, '$.attachments'), 0) > 0
             )
         ) THEN NULL
@@ -13743,6 +13770,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       WHERE link.thread_id = t.thread_id
         AND link.type = 'link_request' AND link.status = 'waiting'
     ) THEN ${latestUserAuthoredMessageAt} END`;
+
+    // Where a project's work stands, as its main conversation last said. Every other thread is ruled
+    // out by its project's row, and no reply is read for it. A report begins with that status in
+    // bold. An answer to the user does not, and leaves it as it was.
+    const latestReport = sql`CASE WHEN EXISTS (
+      SELECT 1 FROM projection_projects project
+      WHERE project.project_id = t.project_id AND project.home_thread_id = t.thread_id
+    ) THEN (
+      SELECT json_object('id', message_id, 'text', substr(text, 1, 2000), 'updatedAt', updated_at)
+      FROM (
+        SELECT reply.message_id, reply.updated_at, reply.created_at,
+          trim(json_extract(reply.payload_json, '$.text')) AS text
+        FROM orchestration_v2_projection_messages reply
+          INDEXED BY orchestration_v2_projection_messages_thread_created_idx
+        WHERE reply.thread_id = t.thread_id AND reply.role = 'assistant' AND reply.streaming = 0
+          AND ${trimmedMessageText("reply")} NOT IN ('', ${NO_REPLY_TEXT})
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs answered
+            WHERE answered.run_id = reply.run_id AND answered.status = 'completed'
+          )
+        ORDER BY reply.created_at DESC, reply.message_id DESC
+        LIMIT 8
+      )
+      ORDER BY substr(text, 1, 2) = '**' DESC, created_at DESC, message_id DESC
+      LIMIT 1
+    ) END`;
 
     const selectShellThreadRows = (
       threadId?: ThreadId,
@@ -13895,7 +13948,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE plan.thread_id = t.thread_id
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
-              ) AS has_actionable_proposed_plan
+              ) AS has_actionable_proposed_plan,
+              ${awarenessOnly ? sql`NULL` : latestReport} AS latest_report_json
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
               SELECT r.run_id
@@ -14637,6 +14691,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       );
 
+    const latestReportFromRow = Effect.fnUntraced(function* (json: string | null) {
+      if (json === null) return null;
+      const report = yield* decodeLatestReport(json);
+      // The status alone, also where the report goes on behind it in the same line.
+      const text = reportLine(/^\*\*[^\n]+?\*\*/.exec(report.text)?.[0] ?? report.text);
+      return text === "" ? null : { ...report, role: "assistant" as const, text };
+    });
+
     const shellThreadStateFromRow =
       /* Runs once per shell row; the enclosing snapshot or thread read owns the span. */
       Effect.fnUntraced(function* (input: {
@@ -14816,6 +14878,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             row.last_error,
           ),
           pendingRuntimeRequest,
+          latestVisibleMessage: yield* latestReportFromRow(row.latest_report_json),
           latestUserMessageAt:
             row.latest_user_message_at === null
               ? null

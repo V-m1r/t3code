@@ -1,9 +1,10 @@
 import type { ApplicationProjectEvent } from "@t3tools/contracts/applicationEvent";
-import { IsoDateTime, NonNegativeInt, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { IsoDateTime, NonNegativeInt, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ThreadEnvMode } from "@t3tools/contracts/environment";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import {
+  ProjectCopies,
   StoredProjectIcon,
   ProjectScript,
   ProjectTrackedFolders,
@@ -42,6 +43,9 @@ export const ProjectRow = Schema.Struct({
   projectIcon: Schema.NullOr(StoredProjectIcon),
   scripts: Schema.Array(ProjectScript),
   trackedFolders: ProjectTrackedFolders,
+  instructions: Schema.String,
+  homeThreadId: Schema.NullOr(ThreadId),
+  copies: ProjectCopies,
   pinnedAt: Schema.NullOr(IsoDateTime),
   archivedAt: Schema.NullOr(IsoDateTime),
   createdAt: IsoDateTime,
@@ -60,6 +64,7 @@ const ProjectDbRow = Schema.Struct({
   projectIcon: Schema.NullOr(Schema.fromJsonString(StoredProjectIcon)),
   scripts: Schema.fromJsonString(Schema.Array(ProjectScript)),
   trackedFolders: Schema.fromJsonString(ProjectTrackedFolders),
+  copies: Schema.fromJsonString(ProjectCopies),
 });
 
 function toShell(row: ProjectRow): OrchestrationProjectShell {
@@ -76,6 +81,9 @@ function toShell(row: ProjectRow): OrchestrationProjectShell {
     projectIcon: row.projectIcon,
     scripts: row.scripts,
     trackedFolders: row.trackedFolders,
+    ...(row.instructions === "" ? {} : { instructions: row.instructions }),
+    ...(row.homeThreadId === null ? {} : { homeThreadId: row.homeThreadId }),
+    ...(row.copies.length === 0 ? {} : { copies: row.copies }),
     pinnedAt: row.pinnedAt,
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,
@@ -140,6 +148,9 @@ export const make = Effect.gen(function* () {
         project_icon_json AS "projectIcon",
         scripts_json AS "scripts",
         tracked_folders_json AS "trackedFolders",
+        instructions,
+        home_thread_id AS "homeThreadId",
+        copies_json AS "copies",
         pinned_at AS "pinnedAt",
         archived_at AS "archivedAt",
         created_at AS "createdAt",
@@ -178,6 +189,9 @@ export const make = Effect.gen(function* () {
             project_icon_json,
             scripts_json,
             tracked_folders_json,
+            instructions,
+            home_thread_id,
+            copies_json,
             pinned_at,
             archived_at,
             created_at,
@@ -196,6 +210,9 @@ export const make = Effect.gen(function* () {
             ${encoded.projectIcon},
             ${encoded.scripts},
             ${encoded.trackedFolders},
+            ${encoded.instructions},
+            ${encoded.homeThreadId},
+            ${encoded.copies},
             ${encoded.pinnedAt},
             ${encoded.archivedAt},
             ${encoded.createdAt},
@@ -218,6 +235,9 @@ export const make = Effect.gen(function* () {
             project_icon_json = excluded.project_icon_json,
             scripts_json = excluded.scripts_json,
             tracked_folders_json = excluded.tracked_folders_json,
+            instructions = excluded.instructions,
+            home_thread_id = excluded.home_thread_id,
+            copies_json = excluded.copies_json,
             pinned_at = excluded.pinned_at,
             archived_at = excluded.archived_at,
             created_at = excluded.created_at,
@@ -286,6 +306,9 @@ export const make = Effect.gen(function* () {
           projectIcon: payload.projectIcon ?? null,
           scripts: payload.scripts,
           trackedFolders: payload.trackedFolders ?? [],
+          instructions: payload.instructions ?? "",
+          homeThreadId: null,
+          copies: payload.copies ?? [],
           pinnedAt: null,
           archivedAt: null,
           createdAt: payload.createdAt,
@@ -319,6 +342,9 @@ export const make = Effect.gen(function* () {
         ...(payload.projectIcon === undefined ? {} : { projectIcon: payload.projectIcon }),
         ...(payload.scripts === undefined ? {} : { scripts: payload.scripts }),
         ...(payload.trackedFolders === undefined ? {} : { trackedFolders: payload.trackedFolders }),
+        ...(payload.instructions === undefined ? {} : { instructions: payload.instructions }),
+        ...(payload.homeThreadId === undefined ? {} : { homeThreadId: payload.homeThreadId }),
+        ...(payload.copies === undefined ? {} : { copies: payload.copies }),
         ...(payload.pinnedAt === undefined ? {} : { pinnedAt: payload.pinnedAt }),
         ...(payload.archivedAt === undefined ? {} : { archivedAt: payload.archivedAt }),
         updatedAt: payload.updatedAt,

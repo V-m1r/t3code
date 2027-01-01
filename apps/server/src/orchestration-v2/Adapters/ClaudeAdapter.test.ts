@@ -5703,6 +5703,42 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("gives a thread its project's current text on its next message, and only then", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const project = (text: { isHome: boolean; instructions?: string; wasHome?: true }) => ({
+        runtimePolicy: {
+          workspace: {
+            folders: [],
+            extraRoots: [],
+            project: { title: "Acme", instructions: "", ...text },
+          },
+        },
+      });
+      const prompt = () =>
+        h.claude.latestOptions()?.systemPrompt as { append?: string; snapshot?: boolean };
+      yield* h.startTurn("Request 1", project({ isHome: true }));
+      yield* h.finishTurn();
+      const opened = h.claude.latestOptions();
+      // Only the hub's file tools are answered by T3 Code first.
+      assert.lengthOf(opened?.hooks?.PreToolUse ?? [], 1);
+      yield* h.startTurn("Request 2", project({ isHome: true }));
+      yield* h.finishTurn();
+      assert.strictEqual(h.claude.latestOptions(), opened);
+
+      yield* h.startTurn("Request 3", project({ isHome: false, wasHome: true }));
+      yield* h.finishTurn();
+      assert.notStrictEqual(h.claude.latestOptions(), opened);
+      assert.isDefined(h.claude.latestOptions()?.resume);
+      assert.include(prompt().append, "not the hub");
+      assert.isUndefined(h.claude.latestOptions()?.hooks?.PreToolUse);
+      // Claude Code would otherwise resume with the prompt it recorded for the first request.
+      assert.isFalse(prompt().snapshot);
+      yield* h.startTurn("Request 4", { runtimePolicy: { workspace: undefined } });
+      assert.isUndefined(prompt().snapshot);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #63514 a renewed GH_TOKEN must not fail as a model/setting change
   it.effect("keeps background shell work when the repository's GitHub token is renewed", () =>
     Effect.gen(function* () {

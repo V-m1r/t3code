@@ -120,6 +120,14 @@ describe("isAutoSettlementCandidate", () => {
     ).toBe(false);
   });
 
+  it("never settles a project's home", () => {
+    const home = shell();
+    expect(ThreadSettlementService.isAutoSettlementCandidate(home, NOW_MS)).toBe(true);
+    expect(
+      ThreadSettlementService.isAutoSettlementCandidate(home, NOW_MS, new Set([home.id])),
+    ).toBe(false);
+  });
+
   it("keeps snoozed threads snoozed until a fresh failure or timer wake", () => {
     const snoozed = shell({
       snoozedUntil: at(60 * 60 * 1_000),

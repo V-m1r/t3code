@@ -22,6 +22,7 @@ import {
 } from "@t3tools/shared/toolActivity";
 import { field, text } from "../unknownField.ts";
 import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
+import { answerClaudeHomeEdit, CLAUDE_EDIT_TOOLS, isProjectHome } from "../projectHomeEdits.ts";
 import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
 import {
   initialWorkflowAgentTranscriptCursor,
@@ -3166,6 +3167,8 @@ export function makeClaudeQueryOptions(input: {
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
   readonly onStop?: HookCallback;
+  /** Answers each file tool first. Only a project's main thread has it. */
+  readonly onEdit?: HookCallback;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
@@ -3345,8 +3348,14 @@ export function makeClaudeQueryOptions(input: {
                 : "")),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
+      // Claude Code otherwise resumes a session with the system prompt it recorded at the start,
+      // and a project's text changes while its threads live.
+      ...(input.workspace?.project === undefined ? {} : { snapshot: false }),
     },
-    ...(deviceInstructions || browserInstructions || input.onStop !== undefined
+    ...(deviceInstructions ||
+    browserInstructions ||
+    input.onStop !== undefined ||
+    input.onEdit !== undefined
       ? {
           hooks: {
             ...(deviceInstructions || browserInstructions
@@ -3368,6 +3377,9 @@ export function makeClaudeQueryOptions(input: {
                 }
               : {}),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
+            ...(input.onEdit === undefined
+              ? {}
+              : { PreToolUse: [{ matcher: CLAUDE_EDIT_TOOLS, hooks: [input.onEdit] }] }),
           },
         }
       : {}),
@@ -17753,6 +17765,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onUserDialog,
             onElicitation,
             onStop,
+            ...(isProjectHome(turnInput.runtimePolicy)
+              ? {
+                  onEdit: (hookInput) =>
+                    runPromise(
+                      answerClaudeHomeEdit(turnInput.runtimePolicy, hookInput).pipe(
+                        Effect.provideService(FileSystem.FileSystem, fileSystem),
+                        Effect.provideService(Path.Path, path),
+                      ),
+                    ),
+                }
+              : {}),
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),

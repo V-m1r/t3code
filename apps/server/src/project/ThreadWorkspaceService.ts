@@ -1,9 +1,11 @@
 import { CommandId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { Project, ProjectTrackedFolder } from "@t3tools/contracts/project";
 import type { ThreadWorkspaceDestination } from "@t3tools/contracts/rpc";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { joinsRepositories } from "@t3tools/shared/projectHome";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -21,9 +23,11 @@ import {
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import { isUnreachableFolder } from "../workspace/WorkspacePaths.ts";
 import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
 import * as ProjectService from "./ProjectService.ts";
+import { parseGitfileTarget } from "./worktreeContainer.ts";
 
 export class ThreadWorkspaceError extends Schema.TaggedError<ThreadWorkspaceError>()(
   "ThreadWorkspaceError",
@@ -54,11 +58,21 @@ const workspaceFailure = (fallback: string) => (cause: unknown) =>
 export class ThreadWorkspaceService extends Context.Service<
   ThreadWorkspaceService,
   {
+    /**
+     * A thread moved to a project that joins repositories keeps working in its own folder and on
+     * its branch, and brings its repositories along. So does one moved back to the project of its
+     * repository. In any other project it works in that project's folder.
+     */
     readonly moveWorkspace: (input: {
       readonly threadId: ThreadId;
       readonly target: ThreadWorkspaceDestination;
     }) => Effect.Effect<
-      { readonly projectId: ProjectId; readonly cwd: string },
+      {
+        readonly projectId: ProjectId;
+        readonly cwd: string;
+        /** Repositories the destination did not have before this thread came. */
+        readonly addedFolders?: ReadonlyArray<string>;
+      },
       ThreadWorkspaceError
     >;
     /**
@@ -75,6 +89,7 @@ const make = Effect.gen(function* () {
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const projects = yield* ProjectService.ProjectService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const taskFolders = yield* TaskFolderStore.TaskFolderStore;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const random = yield* SecureRandom.SecureRandom;
   const path = yield* Path.Path;
@@ -187,6 +202,134 @@ const make = Effect.gen(function* () {
       );
   });
 
+  /** The metadata folder all worktrees of a repository share; undefined outside a repository. */
+  const sharedGitDirectory = Effect.fnUntraced(function* (folder: string) {
+    for (let current = yield* realPath(folder); ; current = path.dirname(current)) {
+      const entry = path.join(current, ".git");
+      const kind = yield* fileSystem.stat(entry).pipe(
+        Effect.map((stat) => stat.type),
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (kind === "Directory") return yield* realPath(entry);
+      if (kind === "File") {
+        const target = yield* fileSystem.readFileString(entry).pipe(
+          Effect.map(parseGitfileTarget),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (target === undefined) return undefined;
+        const gitDirectory = path.resolve(current, target);
+        // Only a linked worktree names a shared folder; a submodule owns its metadata.
+        const shared = yield* fileSystem
+          .readFileString(path.join(gitDirectory, "commondir"))
+          .pipe(Effect.orElseSucceed(() => ""));
+        return yield* realPath(path.resolve(gitDirectory, shared.trim()));
+      }
+      if (path.dirname(current) === current) return undefined;
+    }
+  });
+
+  const sameFolder = (left: string, right: string) => path.relative(left, right) === "";
+  const isInside = (parent: string, child: string) => {
+    const relative = path.relative(parent, child);
+    return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  };
+
+  /** The repositories a thread works in, by the checkout its project has of each. */
+  const repositoriesOfThread = Effect.fnUntraced(function* (source: Project, folder: string) {
+    // A project of one repository is that repository, also when it opens a folder inside it.
+    if (!joinsRepositories(source)) {
+      return (yield* sharedGitDirectory(source.workspaceRoot)) === undefined
+        ? []
+        : [{ path: source.workspaceRoot, name: source.title }];
+    }
+    const taskFolder = yield* taskFolders
+      .findContaining(folder)
+      .pipe(Effect.mapError(fail("Could not read the thread's repositories.")));
+    if (taskFolder !== null) {
+      return taskFolder.repositories.map(({ name, repositoryPath }) => ({
+        path: repositoryPath,
+        name,
+      }));
+    }
+    const shared = yield* sharedGitDirectory(folder);
+    if (shared === undefined) return [];
+    const checkout = path.basename(shared) === ".git" ? path.dirname(shared) : folder;
+    const known = source.trackedFolders?.find((tracked) => sameFolder(tracked.path, checkout));
+    return [{ path: checkout, name: known?.name ?? path.basename(checkout) }];
+  });
+
+  /**
+   * Where a thread works after moving to `destination`, and what the project has to gain for it and
+   * for its subagents, which follow in the folders they have.
+   */
+  const planProjectMove = Effect.fnUntraced(function* (
+    thread: OrchestrationV2ThreadShell,
+    destination: Project,
+  ) {
+    const placeOf = Effect.fnUntraced(function* (
+      member: Pick<OrchestrationV2ThreadShell, "projectId" | "worktreePath">,
+    ) {
+      const source = Option.getOrUndefined(
+        yield* projects
+          .getById(member.projectId)
+          .pipe(Effect.mapError(fail("Could not read the thread's project."))),
+      );
+      return { source, folder: member.worktreePath ?? source?.workspaceRoot };
+    });
+    const { source, folder } = yield* placeOf(thread);
+    const staysBehind = { worktreePath: null, missing: [] as ReadonlyArray<ProjectTrackedFolder> };
+    if (source === undefined || folder === undefined || source.id === destination.id) {
+      return { ...staysBehind, worktreePath: thread.worktreePath };
+    }
+    const joins = joinsRepositories(destination);
+    if (!joins) {
+      const own = yield* sharedGitDirectory(folder);
+      if (own === undefined || own !== (yield* sharedGitDirectory(destination.workspaceRoot))) {
+        return staysBehind;
+      }
+    }
+    const worktreePath = sameFolder(folder, destination.workspaceRoot) ? null : folder;
+    if (!joins) return { ...staysBehind, worktreePath };
+    const tracked = destination.trackedFolders ?? [];
+    const missing: Array<ProjectTrackedFolder> = [];
+    const repositories = yield* repositoriesOfThread(source, folder);
+    const followers = yield* threads
+      .getNestedThreadIds(thread.id)
+      .pipe(
+        Effect.flatMap(Effect.forEach((id) => threads.getThreadShell(id))),
+        Effect.mapError(fail("Could not read the thread's subagents.")),
+      );
+    for (const follower of followers) {
+      if (
+        follower === null ||
+        follower.projectId === destination.id ||
+        follower.lineage.relationshipToParent !== "subagent"
+      ) {
+        continue;
+      }
+      const place = yield* placeOf(follower);
+      if (place.source === undefined || place.folder === undefined) continue;
+      if (sameFolder(place.folder, folder)) continue;
+      repositories.push(...(yield* repositoriesOfThread(place.source, place.folder)));
+    }
+    for (const repository of repositories) {
+      if (
+        isInside(destination.workspaceRoot, repository.path) ||
+        [...tracked, ...missing].some((known) => sameFolder(known.path, repository.path))
+      ) {
+        continue;
+      }
+      // Agents tell a project's repositories apart by name, so a second "web" says where it sits.
+      const taken = [...tracked, ...missing].some((known) => known.name === repository.name);
+      const parent = path.basename(path.dirname(repository.path));
+      missing.push({
+        path: repository.path,
+        name: taken && parent !== "" ? `${repository.name} (${parent})` : repository.name,
+      });
+    }
+    return { worktreePath, missing };
+  });
+
   const folderExists = (folder: string) =>
     fileSystem.stat(folder).pipe(
       Effect.map((stat) => stat.type === "Directory"),
@@ -225,6 +368,16 @@ const make = Effect.gen(function* () {
       }
       if (thread.lineage.sideChat && target.type === "project") {
         return yield* new ThreadWorkspaceError({ reason: "Side chats cannot change projects." });
+      }
+      if (target.type === "project" || target.type === "scratch") {
+        const current = yield* projects
+          .getById(thread.projectId)
+          .pipe(Effect.mapError(fail("Could not read the thread's project.")));
+        if (Option.getOrUndefined(current)?.homeThreadId === threadId) {
+          return yield* new ThreadWorkspaceError({
+            reason: "A project's main conversation cannot leave the project.",
+          });
+        }
       }
       // A retry after a failed task update is already in No project. Reuse its folder below.
       const recoverToScratch =
@@ -361,7 +514,10 @@ const make = Effect.gen(function* () {
         return { projectId, cwd: repaired.workspaceRoot };
       }
       let worktreePath: string | null = null;
-      if (directoryTarget?.type === "directory") {
+      let missing: ReadonlyArray<ProjectTrackedFolder> = [];
+      if (target.type === "project" && !isScratch) {
+        ({ worktreePath, missing } = yield* planProjectMove(thread, project));
+      } else if (directoryTarget?.type === "directory") {
         worktreePath = yield* fileSystem
           .realPath(directoryTarget.path)
           .pipe(
@@ -370,7 +526,14 @@ const make = Effect.gen(function* () {
             ),
           );
       } else if (isScratch) {
-        if (thread.projectId === projectId && thread.worktreePath !== null) {
+        const scratchRoot = Option.getOrUndefined(yield* managedFolders.scratchRoot);
+        // Also a thread that comes back from a project, where it kept its No project folder.
+        if (
+          thread.worktreePath !== null &&
+          (thread.projectId === projectId ||
+            (scratchRoot !== undefined &&
+              sameFolder(path.dirname(thread.worktreePath), scratchRoot)))
+        ) {
           const existingPath = thread.worktreePath;
           const exists = yield* folderExists(existingPath);
           if (exists) worktreePath = existingPath;
@@ -387,8 +550,27 @@ const make = Effect.gen(function* () {
           );
       }
       const commandId = CommandId.make(`thread-workspace-move:${yield* randomId}`);
+      const changeFolders = (
+        change: Pick<ProjectService.ProjectUpdateInput, "trackFolders" | "untrackFolders">,
+      ) =>
+        randomId.pipe(
+          Effect.flatMap((id) =>
+            projects.update({
+              commandId: CommandId.make(`thread-workspace-move-folders:${id}`),
+              projectId,
+              ...change,
+            }),
+          ),
+        );
       yield* Effect.uninterruptible(
         Effect.gen(function* () {
+          if (missing.length > 0) {
+            yield* changeFolders({ trackFolders: missing }).pipe(
+              Effect.mapError(
+                workspaceFailure("Could not add the thread's repository to the project."),
+              ),
+            );
+          }
           yield* threads
             .dispatch({
               type: "thread.workspace.move",
@@ -400,7 +582,16 @@ const make = Effect.gen(function* () {
               expectedWorktreePath: thread.worktreePath,
               ...(recoverToScratch ? { recoverToScratch: true } : {}),
             })
-            .pipe(Effect.mapError(workspaceFailure("Could not change the thread's workspace.")));
+            .pipe(
+              Effect.tapError(() =>
+                missing.length === 0
+                  ? Effect.void
+                  : changeFolders({ untrackFolders: missing.map((folder) => folder.path) }).pipe(
+                      Effect.ignore,
+                    ),
+              ),
+              Effect.mapError(workspaceFailure("Could not change the thread's workspace.")),
+            );
           // Read after the commit, which a retry no longer repeats for the threads that followed.
           // A folder change moved the thread alone, and a child can be in another project.
           const followed =
@@ -424,7 +615,11 @@ const make = Effect.gen(function* () {
           );
         }),
       );
-      return { projectId, cwd: worktreePath ?? project.workspaceRoot };
+      return {
+        projectId,
+        cwd: worktreePath ?? project.workspaceRoot,
+        ...(missing.length === 0 ? {} : { addedFolders: missing.map((folder) => folder.path) }),
+      };
     },
     (effect, input) => moves.withLock(input.threadId, effect),
   );

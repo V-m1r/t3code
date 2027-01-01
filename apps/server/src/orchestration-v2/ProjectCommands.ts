@@ -1,10 +1,16 @@
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
-import { type CommandId, type EventId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  type CommandId,
+  type EventId,
+  ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ThreadEnvMode } from "@t3tools/contracts/environment";
 import { MAX_SCRIPT_ID_LENGTH, SCRIPT_RUN_COMMAND_PATTERN } from "@t3tools/contracts/keybindings";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
+  ProjectCopy,
   ProjectIconOverride,
   ProjectScript,
   ProjectTrackedFolder,
@@ -26,6 +32,8 @@ export interface ProjectCreateCommand {
   readonly defaultModelSelection?: ModelSelection | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  readonly instructions?: string;
+  readonly copies?: ReadonlyArray<ProjectCopy>;
 }
 
 export interface ProjectMetaUpdateCommand {
@@ -41,6 +49,9 @@ export interface ProjectMetaUpdateCommand {
   readonly projectIcon?: ProjectIconOverride | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  readonly instructions?: string;
+  readonly homeThreadId?: ThreadId | null;
+  readonly copies?: ReadonlyArray<ProjectCopy>;
   readonly pinned?: boolean;
   readonly archived?: boolean;
 }
@@ -190,6 +201,8 @@ export function planProjectCommand(input: {
           ...(command.trackedFolders === undefined || command.trackedFolders.length === 0
             ? {}
             : { trackedFolders: command.trackedFolders }),
+          ...(command.instructions === undefined ? {} : { instructions: command.instructions }),
+          ...(command.copies === undefined ? {} : { copies: command.copies }),
           createdAt: occurredAt,
           updatedAt: occurredAt,
         },
@@ -237,6 +250,9 @@ export function planProjectCommand(input: {
           ...(command.trackedFolders === undefined
             ? {}
             : { trackedFolders: command.trackedFolders }),
+          ...(command.instructions === undefined ? {} : { instructions: command.instructions }),
+          ...(command.homeThreadId === undefined ? {} : { homeThreadId: command.homeThreadId }),
+          ...(command.copies === undefined ? {} : { copies: command.copies }),
           // Repeating a pin or archive keeps the original time.
           ...(command.pinned === undefined
             ? {}

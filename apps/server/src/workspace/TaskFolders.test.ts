@@ -1475,6 +1475,19 @@ it.live("selects every tracked repository up to eight and none beyond", () =>
           .pipe(Effect.flip);
         assert.include(error.detail, detail);
       }
+
+      // An agent knows a repository by its name. One that fits none or several is told the choices.
+      const twin = yield* repository("more/r1");
+      state.trackedFolders = tracked(folders[1]!, folders[2]!, twin, plain);
+      const choose = (name: string) =>
+        taskFolders.plan({ projectId, repositories: [{ path: name }] });
+      assert.deepEqual((yield* choose("r2"))?.repositories, [{ name: "r2", path: folders[2]! }]);
+      assert.deepEqual((yield* choose(twin))?.repositories, [{ name: "r1", path: twin }]);
+      const shared = yield* choose("r1").pipe(Effect.flip);
+      assert.include(shared.detail, `2 repositories named "r1"`);
+      assert.include(shared.detail, `${folders[1]!}, ${twin}`);
+      const unknown = yield* choose("nope").pipe(Effect.flip);
+      assert.include(unknown.detail, `Choose from: ${folders[1]!}, r2, ${twin}.`);
     }),
   ),
 );

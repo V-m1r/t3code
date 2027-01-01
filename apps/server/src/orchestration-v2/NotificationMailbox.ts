@@ -1,4 +1,4 @@
-import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   latestProviderTurnForAttempt,
   withMessageSenderNote,
@@ -94,6 +94,16 @@ export function isLaunchCompletion(
     message.notification.source.launchedThreadId !== undefined
   );
 }
+
+/** In stored ids and in the shell's SQL, so changing it makes older notices ordinary messages. */
+export const PROJECT_HOME_NOTICE_ID_PREFIX = "message:project-home:";
+
+export const projectHomeNoticeId = (key: string) =>
+  MessageId.make(`${PROJECT_HOME_NOTICE_ID_PREFIX}${key}`);
+
+/** T3 Code told a project's home about another thread. */
+export const isProjectHomeNotice = (message: Pick<OrchestrationV2ConversationMessage, "id">) =>
+  message.id.startsWith(PROJECT_HOME_NOTICE_ID_PREFIX);
 
 export function isLaunchNoticeItem(item: OrchestrationV2TurnItem) {
   return (

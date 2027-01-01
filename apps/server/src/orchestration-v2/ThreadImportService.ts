@@ -9,6 +9,7 @@ import type {
   OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2LinkOrigin,
+  OrchestrationV2MovedFrom,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   threadMoveMessageId,
@@ -73,8 +74,10 @@ export type ThreadImportError =
 
 /** A checkout an import prepared for its thread. */
 export interface ImportedWorkspace {
-  readonly worktreePath: string;
+  /** Null for a thread that works in the project's own folder. */
+  readonly worktreePath: string | null;
   readonly branch: string | null;
+  readonly renamedBranches?: OrchestrationV2MovedFrom["renamedBranches"];
   readonly undo: Effect.Effect<void>;
   /** Spends resources (such as a pending upload) only after the thread is durably written. */
   readonly commit?: Effect.Effect<void>;
@@ -98,6 +101,16 @@ export class ThreadImportService extends Context.Service<
         readonly workspace?: (
           threadId: ThreadId,
         ) => Effect.Effect<ImportedWorkspace, OrchestratorMcpFailure>;
+        /**
+         * Runs once the thread is written and before its first turn, and again on every retry,
+         * which did not create it.
+         */
+        readonly onLanded?: (
+          threadId: ThreadId,
+          created: boolean,
+        ) => Effect.Effect<void, OrchestratorMcpFailure>;
+        /** What the thread should know about this machine, added to the continuation prompt. */
+        readonly notes?: (movedFrom: OrchestrationV2MovedFrom) => Effect.Effect<string>;
       },
     ) => Effect.Effect<
       OrchestratorMcpThreadImportResult,
@@ -151,7 +164,11 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const uploadOf = (input: ImportInput) => input.bundle?.attachmentId ?? input.scratch;
+  const uploadOf = (input: ImportInput) =>
+    input.bundle?.attachmentId ??
+    input.scratch ??
+    input.repositories?.[0]?.bundle.attachmentId ??
+    input.files;
 
   const keepFailure = (threadId: ThreadId, input: ImportInput, failure: OrchestratorMcpFailure) =>
     Effect.sync(() => {
@@ -169,6 +186,10 @@ const make = Effect.gen(function* () {
     const existing = yield* threads
       .getThreadShell(threadId)
       .pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
+    const movedFrom = {
+      environmentId: input.source.environmentId,
+      threadId: input.source.threadId,
+    };
     let landed = existing;
     let workspace: ImportedWorkspace | undefined;
     if (existing === null) {
@@ -179,6 +200,14 @@ const make = Effect.gen(function* () {
               .workspace(threadId)
               .pipe(Effect.tapError((failure) => keepFailure(threadId, input, failure)));
       const now = yield* DateTime.now;
+      const arrivedFrom = {
+        ...movedFrom,
+        ...(workspace?.renamedBranches?.length
+          ? { renamedBranches: workspace.renamedBranches }
+          : {}),
+      };
+      // Read before the write, which then holds the whole arrival.
+      const arrival = input.idle === true ? yield* continuationText(input, arrivedFrom) : undefined;
       const thread: OrchestrationV2AppThread = {
         createdBy: "agent",
         creationSource: "mcp",
@@ -197,10 +226,17 @@ const make = Effect.gen(function* () {
         branchPullRequest: null,
         activeProviderThreadId: null,
         historyOrigin: "v1_import",
-        movedFrom: {
-          environmentId: input.source.environmentId,
-          threadId: input.source.threadId,
-        },
+        movedFrom: arrivedFrom,
+        ...(input.home && input.projectMove ? { projectMove: input.projectMove } : {}),
+        ...(input.pullRequests?.length
+          ? {
+              pullRequests: input.pullRequests.map((link) => ({
+                ...link,
+                snapshot: null,
+                stack: null,
+              })),
+            }
+          : {}),
         ...(workspace && input.subagentBranches?.length
           ? { movedSubagentBranches: input.subagentBranches.map(({ branch }) => branch) }
           : {}),
@@ -233,6 +269,25 @@ const make = Effect.gen(function* () {
               payload: thread,
             },
             ...historyEvents(threadId, input.messages),
+            ...(arrival === undefined
+              ? []
+              : ImportedHistory.importedMessageEvents({
+                  prefix: IMPORT_EVENT_PREFIX,
+                  threadId,
+                  index: input.messages.length,
+                  // Clients draw this message as the move's divider.
+                  messageId: threadMoveMessageId(threadId),
+                  message: {
+                    role: "user",
+                    text: arrival,
+                    createdAt: DateTime.formatIso(now),
+                    sender: {
+                      createdBy: "agent",
+                      creationSource: "mcp",
+                      linkedSender: { ...movedFrom, title: input.title },
+                    },
+                  },
+                })),
           ],
         })
         .pipe(
@@ -279,8 +334,34 @@ const make = Effect.gen(function* () {
     if (workspace?.commit !== undefined) {
       yield* workspace.commit;
     }
-    const runId = yield* startContinuation(threadId, input);
-    return { threadId, projectId: input.projectId, created: landed === null, runId };
+    const arrived =
+      landed === null
+        ? { ...movedFrom, renamedBranches: workspace?.renamedBranches }
+        : landed.movedFrom;
+    const renamedBranches = arrived?.renamedBranches?.length ? arrived.renamedBranches : undefined;
+    if (input.onLanded !== undefined) {
+      yield* input
+        .onLanded(threadId, landed === null)
+        .pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
+    }
+    const runId =
+      input.idle === true
+        ? null
+        : yield* startContinuation(
+            threadId,
+            input,
+            yield* continuationText(input, {
+              ...movedFrom,
+              ...(renamedBranches ? { renamedBranches } : {}),
+            }),
+          );
+    return {
+      threadId,
+      projectId: input.projectId,
+      created: landed === null,
+      runId,
+      ...(renamedBranches ? { renamedBranches } : {}),
+    };
   });
 
   const importThread: ThreadImportService["Service"]["importThread"] = Effect.fn(
@@ -302,9 +383,22 @@ const make = Effect.gen(function* () {
     return yield* Fiber.join(start(threadId, runImport(threadId, input)));
   });
 
+  const continuationText = Effect.fnUntraced(function* (
+    input: ImportInput,
+    movedFrom: OrchestrationV2MovedFrom,
+  ) {
+    if (input.continuationPrompt === undefined) return undefined;
+    const notes = input.notes === undefined ? "" : yield* input.notes(movedFrom);
+    return [input.continuationPrompt, notes].filter(Boolean).join("\n\n");
+  });
+
   /** Sends the continuation prompt once; a retry replays the same command. */
-  const startContinuation = (threadId: ThreadId, input: ImportInput): Effect.Effect<RunId | null> =>
-    input.continuationPrompt === undefined
+  const startContinuation = (
+    threadId: ThreadId,
+    input: ImportInput,
+    text: string | undefined,
+  ): Effect.Effect<RunId | null> =>
+    text === undefined
       ? Effect.succeed(null)
       : threads
           .dispatch({
@@ -318,7 +412,7 @@ const make = Effect.gen(function* () {
               threadId: input.source.threadId,
               title: input.title,
             },
-            text: input.continuationPrompt,
+            text,
             attachments: [],
             modelSelection: input.modelSelection,
             dispatchMode: { type: "start_immediately" },

@@ -37,6 +37,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
+import { projectHomeNoticeId } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 
@@ -301,6 +302,45 @@ it.effect(
           });
         }
       }
+      // So is a home's turn about another thread, also when more such news joins it.
+      const news = (key: string) => projectHomeNoticeId(key);
+      for (const [name, joined, reply] of [
+        ["quiet-home", news("run:more"), ""],
+        ["placeholder-home", null, "No response requested."],
+        ["asked-home", MessageId.make("message:asked"), ""],
+        ["reported-home", null, "The login is fixed."],
+      ] as const) {
+        const threadId = yield* createThread(name);
+        const opening = news(`run:${name}`);
+        const runId = yield* createRun(threadId, "completed", 1, { userMessageId: opening });
+        checks.set(name, threadId);
+        for (const [id, role, text] of [
+          [opening, "user", "Thread Login finished."],
+          ...(joined === null ? [] : [[joined, "user", "And this."] as const]),
+          [MessageId.make(`message:${runId}:reply`), "assistant", reply],
+        ] as const) {
+          yield* store.apply({
+            id: EventId.make(`event:${threadId}:${id}`),
+            type: "message.updated",
+            threadId,
+            occurredAt: old,
+            payload: {
+              createdBy: "agent",
+              creationSource: "server",
+              id,
+              threadId,
+              runId,
+              nodeId: null,
+              role,
+              text,
+              attachments: [],
+              streaming: false,
+              createdAt: old,
+              updatedAt: old,
+            },
+          });
+        }
+      }
       const candidates = yield* store.getSettlementCandidates();
       const shell = yield* store.getShellSnapshot({ location: "active" });
       const eligible = candidates.filter((thread) =>
@@ -321,8 +361,8 @@ it.effect(
         ]),
       );
       assert.deepEqual(
-        candidates.filter((thread) => thread.latestRunQuiet).map((thread) => thread.id),
-        [checks.get("quiet-check")],
+        new Set(candidates.filter((thread) => thread.latestRunQuiet).map((thread) => thread.id)),
+        new Set(["quiet-check", "quiet-home", "placeholder-home"].map((name) => checks.get(name))),
       );
       assert.deepEqual(
         new Set(eligible.map((thread) => thread.id)),

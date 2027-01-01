@@ -108,7 +108,9 @@ const makeLayerSetup = <E, R>(
       openStartedAtMs = undefined;
       // CLI and server write from separate processes; wait rather than fail with SQLITE_BUSY.
       yield* sql`PRAGMA busy_timeout = 5000;`;
-      const { latest } = yield* checkMigrations();
+      const checked = yield* checkMigrations();
+      // Pending fork migrations need the setup below too, so the history then counts as behind.
+      const latest = checked.forkPending ? -1 : checked.latest;
       yield* sql`PRAGMA foreign_keys = ON;`;
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
       // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.

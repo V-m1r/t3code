@@ -194,13 +194,17 @@ function isT3RuntimeBlock(text: string): boolean {
   );
   if (rest === null) return false;
   const feedback = FEEDBACK_LINES.find((line) => rest.startsWith(line)) ?? "";
-  return (
-    skipSection(
-      rest.slice(feedback.length).trimStart(),
-      "<workspace_folders>",
-      "</workspace_folders>",
-    ) === ""
+  let sections = skipSection(
+    rest.slice(feedback.length).trimStart(),
+    "<workspace_folders>",
+    "</workspace_folders>",
   );
+  if (sections !== null) sections = skipSection(sections, "<project_home>", "</project_home>");
+  if (sections !== null) sections = skipSection(sections, "<project_thread>", "</project_thread>");
+  while (sections?.startsWith("<project_instructions>")) {
+    sections = skipSection(sections, "<project_instructions>", "</project_instructions>");
+  }
+  return sections === "";
 }
 
 /** The request in T3's request-first envelope; the last close wins because a request can quote an envelope. */

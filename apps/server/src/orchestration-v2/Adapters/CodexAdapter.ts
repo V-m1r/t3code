@@ -209,6 +209,7 @@ import {
   MCP_APP_RESOURCE_SCHEME,
 } from "@t3tools/shared/mcpApp";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
+import { isProjectHome, isRefusedHomeEdit } from "../projectHomeEdits.ts";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriverCreateInput,
@@ -233,7 +234,10 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { buildWorkspaceInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildProjectInstructions,
+  buildWorkspaceInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
   CODEX_DRIVER_KIND,
@@ -926,15 +930,20 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
 ) {
   const runtimeModeDefaults = codexRuntimeModeTurnDefaults(runtimePolicy.runtimeMode);
+  const isHome = isProjectHome(runtimePolicy);
   const approvalPolicy =
     runtimePolicy.approvalPolicy === undefined
-      ? runtimeModeDefaults.approvalPolicy
+      ? isHome && runtimePolicy.runtimeMode === "full-access"
+        ? // With full access, Codex asks about an edit under no other policy. T3 answers by itself.
+          "untrusted"
+        : runtimeModeDefaults.approvalPolicy
       : yield* decodeTurnApprovalPolicy(runtimePolicy.approvalPolicy);
   const baseSandboxPolicy =
     runtimePolicy.sandboxPolicy === undefined
       ? runtimeModeDefaults.sandboxPolicy
       : yield* decodeTurnSandboxPolicy(runtimePolicy.sandboxPolicy);
-  const extraRoots = runtimePolicy.workspace?.extraRoots ?? [];
+  // A project's main thread edits none of its repositories, so an edit there has to ask.
+  const extraRoots = isHome ? [] : (runtimePolicy.workspace?.extraRoots ?? []);
   const sandboxPolicy =
     baseSandboxPolicy?.type === "workspaceWrite" && extraRoots.length > 0
       ? {
@@ -1085,12 +1094,19 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
       workspaceInstructions === ""
         ? undefined
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
+    const projectContext = Object.fromEntries(
+      buildProjectInstructions(input.runtimePolicy).map((value, index) => [
+        `t3_code_workspace_project_${String(index + 1).padStart(2, "0")}`,
+        { kind: "application" as const, value },
+      ]),
+    );
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&
+      Object.keys(projectContext).length === 0 &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+        : { ...t3Context, ...workspaceContext, ...projectContext, ...appContext };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -2658,6 +2674,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         ),
       );
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
+  const path = yield* Path.Path;
   const continuationRequests = adapterOptions.continuationRequests;
   const skillNamesByCwd = adapterOptions.skillNamesByCwd ?? new Map<string, ReadonlySet<string>>();
   // Lets promotion find a loaded thread's skills without I/O.
@@ -7678,6 +7695,33 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 `No active Codex turn context for file change approval turn ${payload.turnId}.`,
                 payload,
               );
+            }
+            const { runtimePolicy } = context.input;
+            if (isProjectHome(runtimePolicy)) {
+              const changes = Object.entries(
+                context.fileChangeKindsByItem.get(payload.itemId) ?? {},
+              ).flatMap(([file, change]) =>
+                change.type === "update" && change.move_path ? [file, change.move_path] : [file],
+              );
+              if (
+                changes.length === 0 ||
+                (yield* isRefusedHomeEdit(runtimePolicy, changes).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(Path.Path, path),
+                ))
+              ) {
+                return {
+                  decision: "decline",
+                } satisfies CodexSchema.FileChangeRequestApprovalResponse;
+              }
+              if (
+                runtimePolicy.runtimeMode === "full-access" &&
+                runtimePolicy.approvalPolicy === undefined
+              ) {
+                return {
+                  decision: "accept",
+                } satisfies CodexSchema.FileChangeRequestApprovalResponse;
+              }
             }
             const allowance = sessionAllowance(payload.threadId, context);
             if (allowance.has("file-change")) {

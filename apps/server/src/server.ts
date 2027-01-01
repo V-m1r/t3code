@@ -10,6 +10,7 @@ import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReact
 import * as AgentPullRequestEnds from "./orchestration-v2/AgentPullRequestEnds.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as ProjectHomeReactor from "./orchestration-v2/ProjectHomeReactor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -125,7 +126,10 @@ import * as PeerClientPairingHttp from "./peer/http.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as HandoffGit from "./peer/handoff/HandoffGit.ts";
 import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
+import * as ProjectMove from "./peer/handoff/ProjectMove.ts";
+import * as ProjectMoveStore from "./peer/handoff/ProjectMoveStore.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
+import * as ProjectCopies from "./project/ProjectCopies.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
@@ -1093,6 +1097,11 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
   ),
+  Layer.effectDiscard(ProjectMove.ProjectMove.pipe(Effect.flatMap((moves) => moves.start_()))),
+  // Here for the links: a project's main thread can be on another machine.
+  Layer.effectDiscard(
+    ProjectHomeReactor.ProjectHomeReactor.pipe(Effect.flatMap((reactor) => reactor.start())),
+  ).pipe(Layer.provide(ProjectHomeReactor.layer), Layer.provide(RuntimeLayer.layerEventSink)),
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
 ).pipe(
@@ -1112,10 +1121,16 @@ const layerMakeRoutes = Layer.mergeAll(
   // Moving a thread to a linked environment, from Settings, menus and agents,
   // and applying one moved here (t3_thread_import).
   Layer.provide(
-    Layer.merge(
-      ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-      HandoffImport.layer,
-    ).pipe(Layer.provideMerge(HandoffGit.layer)),
+    ProjectMove.layer.pipe(
+      Layer.provideMerge(
+        Layer.merge(
+          ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+          HandoffImport.layer,
+        ),
+      ),
+      Layer.provideMerge(Layer.merge(HandoffGit.layer, ProjectCopies.layer)),
+      Layer.provideMerge(ProjectMoveStore.layer),
+    ),
   ),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
   Layer.provide(layerPullRequestService),
