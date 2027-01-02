@@ -69,7 +69,12 @@ import { threadTitlesRead } from "../../state/orchestration";
 import { linkedThreadRouteParams } from "../../linkedThreadSurface";
 import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
-import { useChildThreadInputs, readThreadShell, waitForThreadShell } from "../../state/entities";
+import {
+  readIsProjectHome,
+  readThreadShell,
+  useChildThreadInputs,
+  waitForThreadShell,
+} from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { environmentShell } from "../../state/shell";
 import {
@@ -801,6 +806,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       if (!threadTriagePermitted(environmentId)) return false;
       // A held key would toggle back on every repeat; act on the first press only.
       if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
+      if (readIsProjectHome(activeThreadShell)) return;
       if (activeThreadSettled) {
         void handleUnsettleActiveThread();
         return;

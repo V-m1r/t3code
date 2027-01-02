@@ -36,6 +36,7 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  GitRefName,
   MessageId,
   NodeId,
   RuntimeRequestId,
@@ -113,6 +114,7 @@ import {
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
+import * as ProjectHomePhones from "./projectHomePhones.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
@@ -121,6 +123,7 @@ import { shellStreamItemFromThreadShell } from "./ShellStream.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -555,7 +558,7 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   // Exposed so tests can reach the attachments directory that resource cleanup removes from.
   Layer.provideMerge(layerServerConfig),
@@ -6430,6 +6433,7 @@ const layerScratchPromotionTest = ThreadWorkspaceService.layer.pipe(
       }),
     ),
   ),
+  Layer.provide(TaskFolderStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   Layer.provideMerge(layerProjectDeletionTest),
 );
@@ -6720,6 +6724,218 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       const error = yield* workspace.moveWorkspace({ threadId, target }).pipe(Effect.flip);
       assert.match(error.message, /Finish or stop/);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "keeps a thread's worktree in a joined project and brings its repository, then undoes",
+    () =>
+      Effect.gen(function* () {
+        const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+        const projects = yield* ProjectService.ProjectService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-join-" });
+        const folder = (name: string) => path.join(root, name);
+        const checkout = folder("api");
+        const worktree = folder("worktrees/api");
+        yield* fileSystem.makeDirectory(path.join(checkout, ".git/worktrees/api"), {
+          recursive: true,
+        });
+        yield* fileSystem.writeFileString(
+          path.join(checkout, ".git/worktrees/api/commondir"),
+          "../..\n",
+        );
+        yield* fileSystem.makeDirectory(worktree, { recursive: true });
+        yield* fileSystem.writeFileString(
+          path.join(worktree, ".git"),
+          `gitdir: ${path.join(checkout, ".git/worktrees/api")}\n`,
+        );
+        const createProject = Effect.fn(function* (id: string, tracked?: string) {
+          const projectId = ProjectId.make(`join-${id}`);
+          yield* fileSystem.makeDirectory(folder(id), { recursive: true });
+          yield* projects.create({
+            commandId: CommandId.make(`join-${id}-create`),
+            projectId,
+            title: id,
+            workspaceRoot: folder(id),
+            ...(tracked === undefined
+              ? {}
+              : { trackedFolders: [{ path: folder(tracked), name: tracked }] }),
+          });
+          return projectId;
+        });
+        const createThread = (id: string, projectId: ProjectId, worktreePath: string | null) =>
+          orchestrator
+            .dispatch({
+              type: "thread.create",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`join-${id}-create`),
+              threadId: ThreadId.make(`join-${id}`),
+              projectId,
+              title: id,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: worktreePath === null ? null : GitRefName.make("t3/rate-limit"),
+              worktreePath,
+            })
+            .pipe(Effect.as(ThreadId.make(`join-${id}`)));
+        const placeOf = (threadId: ThreadId) =>
+          shellOf(threadId).pipe(
+            Effect.map((shell) => [shell?.projectId, shell?.worktreePath, shell?.branch]),
+          );
+        const apiId = yield* createProject("api");
+        const otherId = yield* createProject("other");
+        yield* createProject("web");
+        const hubId = yield* createProject("hub", "web");
+        const tracked = projects
+          .getById(hubId)
+          .pipe(
+            Effect.map((hub) =>
+              Option.getOrThrow(hub).trackedFolders?.map((entry) => path.basename(entry.path)),
+            ),
+          );
+        const isolated = yield* createThread("isolated", apiId, worktree);
+        const local = yield* createThread("local", apiId, null);
+        // Its subagents follow: one works in its folder, one has a worktree of another repository.
+        const parent = (yield* orchestrator.getThreadProjection(isolated)).thread;
+        const now = yield* DateTime.now;
+        const subagent = (name: string, worktreePath: string) => {
+          const threadId = ThreadId.make(`join-${name}`);
+          return {
+            id: EventId.make(`join-${name}-created`),
+            type: "thread.created" as const,
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...parent,
+              id: threadId,
+              title: name,
+              worktreePath,
+              creationSource: "provider" as const,
+              lineage: {
+                parentThreadId: isolated,
+                rootThreadId: isolated,
+                relationshipToParent: "subagent" as const,
+              },
+            },
+          };
+        };
+        const ownFolder = folder("worktrees/api-review");
+        yield* fileSystem.makeDirectory(ownFolder, { recursive: true });
+        const inside = subagent("inside", worktree);
+        const reviewer = subagent("reviewer", ownFolder);
+        const reviewRunId = RunId.make("join-review-run");
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            inside,
+            reviewer,
+            {
+              id: EventId.make("join-review-run"),
+              type: "run.created",
+              threadId: reviewer.threadId,
+              runId: reviewRunId,
+              occurredAt: now,
+              payload: {
+                id: reviewRunId,
+                threadId: reviewer.threadId,
+                ordinal: 1,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make("join-review-message"),
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+                workspacePreparation: { type: "worktree", baseRef: "main" },
+              },
+            },
+          ],
+        });
+        const hub = { type: "project", projectId: hubId } as const;
+        const back = { type: "project", projectId: apiId } as const;
+
+        assert.deepEqual(yield* workspace.moveWorkspace({ threadId: isolated, target: hub }), {
+          projectId: hubId,
+          cwd: worktree,
+          addedFolders: [checkout],
+        });
+        assert.deepEqual(yield* placeOf(isolated), [hubId, worktree, "t3/rate-limit"]);
+        assert.deepEqual(yield* placeOf(inside.threadId), [hubId, worktree, "t3/rate-limit"]);
+        assert.deepEqual(yield* placeOf(reviewer.threadId), [hubId, ownFolder, "t3/rate-limit"]);
+        assert.deepEqual(yield* tracked, ["web", "api"]);
+        // A thread without a worktree goes on in the checkout it worked in, now a known repository.
+        assert.deepEqual(yield* workspace.moveWorkspace({ threadId: local, target: hub }), {
+          projectId: hubId,
+          cwd: checkout,
+        });
+        assert.deepEqual(yield* placeOf(local), [hubId, checkout, null]);
+
+        yield* workspace.moveWorkspace({ threadId: isolated, target: back });
+        yield* workspace.moveWorkspace({ threadId: local, target: back });
+        assert.deepEqual(yield* placeOf(isolated), [apiId, worktree, "t3/rate-limit"]);
+        assert.deepEqual(yield* placeOf(local), [apiId, null, null]);
+        assert.deepEqual(yield* placeOf(reviewer.threadId), [apiId, ownFolder, "t3/rate-limit"]);
+
+        // Another repository has nothing to do with the worktree, so the thread works there instead.
+        // A subagent cannot leave a worktree of its own, so it has to go first.
+        const split = yield* workspace
+          .moveWorkspace({ threadId: isolated, target: { type: "project", projectId: otherId } })
+          .pipe(Effect.flip);
+        assert.match(split.message, /"reviewer" is a subagent with its own checkout/);
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("join-review-delete"),
+          threadId: reviewer.threadId,
+        });
+        yield* workspace.moveWorkspace({
+          threadId: isolated,
+          target: { type: "project", projectId: otherId },
+        });
+        assert.deepEqual((yield* placeOf(isolated)).slice(0, 2), [otherId, null]);
+
+        const homeId = yield* createThread("home", hubId, null);
+        yield* projects.update({
+          commandId: CommandId.make("join-hub-home"),
+          projectId: hubId,
+          homeThreadId: homeId,
+        });
+        yield* orchestrator.dispatch({
+          type: "project-home.record",
+          commandId: CommandId.make("join-hub-home-role"),
+          threadId: homeId,
+          isHome: true,
+        });
+        const refused = yield* workspace
+          .moveWorkspace({ threadId: homeId, target: back })
+          .pipe(Effect.flip);
+        assert.match(refused.message, /main conversation cannot leave/);
+
+        // "Move to captain" and "Remove" on the official phone app are the same two moves.
+        const assign = (threadId: ThreadId, captainThreadId: ThreadId | null) =>
+          Effect.die("The official captains are not asked about a project's threads").pipe(
+            ProjectHomePhones.assignProjectThread({
+              type: "thread.captain.assign",
+              commandId: CommandId.make(`join-assign-${threadId}-${captainThreadId}`),
+              threadId,
+              captainThreadId,
+            }),
+          );
+        yield* assign(local, homeId);
+        assert.deepEqual(yield* placeOf(local), [hubId, checkout, null]);
+        yield* assign(local, null);
+        assert.deepEqual(yield* placeOf(local), [apiId, null, null]);
+        const native = yield* createThread("native", hubId, null);
+        const stays = yield* assign(native, null).pipe(Effect.flip);
+        assert.match(String(stays.cause), /began in this project/);
+      }).pipe(Effect.scoped),
   );
 
   it.effect("moves a captain without the threads it runs", () =>
@@ -7440,6 +7656,102 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
           (SELECT COUNT(*) FROM orchestration_v2_command_receipts) AS count
       `;
       assert.equal(retiredWrites[0]?.count, 0);
+    }),
+  );
+});
+
+it.layer(layerTest)("project home", (it) => {
+  it.effect("keeps the conversation a project is run from open while its threads settle", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const projectId = ProjectId.make("runtime-layer-home-project");
+      const homeThreadId = ThreadId.make("runtime-layer-home");
+      const requestThreadId = ThreadId.make("runtime-layer-home-request");
+      const createdAt = "2026-01-01T00:00:00.000Z";
+      yield* seedProject({
+        projectId,
+        title: "Acme",
+        workspaceRoot: "/tmp/runtime-layer-home-project",
+        defaultModelSelection: null,
+        createdAt,
+      });
+      for (const threadId of [homeThreadId, requestThreadId]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`create-${threadId}`),
+          threadId,
+          projectId,
+          title: threadId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+      }
+      yield* projects.apply({
+        sequence: 0,
+        eventId: EventId.make(`home:${projectId}`),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: createdAt,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        type: "project.meta-updated",
+        payload: { projectId, homeThreadId, updatedAt: createdAt },
+      });
+      yield* orchestrator.dispatch({
+        type: "project-home.record",
+        commandId: CommandId.make("home-role"),
+        threadId: homeThreadId,
+        isHome: true,
+      });
+
+      const settle = (threadId: ThreadId) =>
+        orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(`settle-${threadId}`),
+          threadId,
+        });
+      const snoozedUntil = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 }));
+      const refused = [
+        yield* settle(homeThreadId).pipe(Effect.flip),
+        yield* orchestrator
+          .dispatch({
+            type: "thread.snooze",
+            commandId: CommandId.make("snooze-home"),
+            threadId: homeThreadId,
+            snoozedUntil,
+          })
+          .pipe(Effect.flip),
+      ];
+      for (const error of refused) {
+        assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
+        assert.include(String(error.cause), "stays open");
+      }
+      // A phone offers to end the role, which the project gives and takes.
+      const ended = yield* orchestrator
+        .dispatch({
+          type: "thread.captain.set",
+          commandId: CommandId.make("end-home-role"),
+          threadId: homeThreadId,
+          captain: false,
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(ended, Orchestrator.OrchestratorDispatchError);
+      assert.include(String(ended.cause), "stays its captain");
+      const home = yield* orchestrator.getThreadProjection(homeThreadId);
+      assert.notEqual(home.thread.settledOverride, "settled");
+      assert.isNull(home.thread.snoozedUntil);
+
+      yield* settle(requestThreadId);
+      const request = yield* orchestrator.getThreadProjection(requestThreadId);
+      assert.equal(request.thread.settledOverride, "settled");
     }),
   );
 });

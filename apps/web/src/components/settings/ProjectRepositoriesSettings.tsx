@@ -2,7 +2,10 @@ import {
   filterFilesystemBrowseEntries,
   getFilesystemBrowsePath,
 } from "@t3tools/client-runtime/state/filesystem";
-import { projectPathWhitespaceMessage } from "@t3tools/client-runtime/operations/projects";
+import {
+  getAddProjectInitialQuery,
+  projectPathWhitespaceMessage,
+} from "@t3tools/client-runtime/operations/projects";
 import {
   appendBrowsePathSegment,
   ensureBrowseDirectoryPath,
@@ -12,6 +15,7 @@ import {
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PROJECT_TRACKED_FOLDERS_MAX, type ProjectTrackedFolder } from "@t3tools/contracts/project";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import type { WorkspaceFolderState } from "@t3tools/contracts/workspaceFolders";
 import { FolderIcon, PlusIcon } from "lucide-react";
 import { msg, Plural, T, useGT, useMessages, Var, type Msg } from "gt-react";
@@ -248,6 +252,7 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
         <AddTrackedFolderDialog
           environmentId={environmentId}
           workspaceRoot={member.workspaceRoot}
+          startPath={addFolderStartPath(member.workspaceRoot, environment?.serverConfig ?? null)}
           platform={getEnvironmentBrowsePlatform(
             environment?.serverConfig?.environment.platform.os,
           )}
@@ -261,9 +266,26 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
   );
 }
 
+/**
+ * Repositories next to the project folder are the common case. Next to a project that T3 Code made
+ * a folder for are only its own files, so that listing starts where Add project does.
+ */
+function addFolderStartPath(
+  workspaceRoot: string,
+  config: Pick<ServerConfig, "newProjectsRoot" | "settings"> | null,
+): string {
+  const parent = getBrowseParentPath(workspaceRoot);
+  const madeByApp =
+    config?.newProjectsRoot != null && parent === ensureBrowseDirectoryPath(config.newProjectsRoot);
+  return madeByApp
+    ? getAddProjectInitialQuery(config.settings.addProjectBaseDirectory)
+    : (parent ?? ensureBrowseDirectoryPath(workspaceRoot));
+}
+
 function AddTrackedFolderDialog(props: {
   readonly environmentId: EnvironmentId;
   readonly workspaceRoot: string;
+  readonly startPath: string;
   readonly platform: string;
   readonly canBrowse: boolean;
   readonly busy: boolean;
@@ -275,11 +297,7 @@ function AddTrackedFolderDialog(props: {
   const [submitting, setSubmitting] = useState(false);
   const busy = submitting || props.busy;
   const m = useMessages();
-  // Repositories next to the project folder are the common case, so the listing starts there.
-  const [query, setQuery] = useState(
-    () =>
-      getBrowseParentPath(props.workspaceRoot) ?? ensureBrowseDirectoryPath(props.workspaceRoot),
-  );
+  const [query, setQuery] = useState(props.startPath);
   const browsePath = getFilesystemBrowsePath(query, props.platform, props.canBrowse);
   const browseQuery = useEnvironmentQuery(
     browsePath.isBrowsing && browsePath.directoryPath.length > 0
@@ -348,7 +366,7 @@ function AddTrackedFolderDialog(props: {
             </div>
           </DialogHeader>
           <DialogPanel>
-            <div className="-mx-2 flex min-h-40 flex-col">
+            <div className="-mx-2 flex h-80 flex-col overflow-y-auto">
               {parentPath !== null ? (
                 <button
                   type="button"

@@ -4,7 +4,7 @@ import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-groupi
 import { projectSearchPathTerm } from "@t3tools/shared/paletteSearch";
 import { mSource, T, useGT } from "gt-react";
 import { MessageSquareDashedIcon } from "lucide-react";
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import type { MessageResolver } from "../i18n/messages";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping";
@@ -16,11 +16,12 @@ import {
   type CommandPaletteItemPin,
   type CommandPaletteProject,
   ITEM_ICON_CLASS,
-  newThreadNoProjectIndex,
 } from "./CommandPalette.logic";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { ProjectOfflineLabel } from "./ProjectEnvironmentBadge";
 import { ProjectFavicon } from "./ProjectFavicon";
+import { projectPlace, tickedRows } from "./projectHome/ProjectPath";
+import type { ProjectTick } from "./projectHome/ProjectTicks";
 import { COMMAND_PALETTE_META_ICON_CLASS, CommandPaletteMetaDot } from "./ThreadCommandSubtitle";
 import { textDirection } from "~/textDirection";
 
@@ -28,6 +29,7 @@ export interface CommandPaletteProjectLocation {
   readonly kind: "local" | "remote";
   readonly label: string;
   readonly machine: EnvironmentMachineKind;
+  readonly homeDirectory?: string | undefined;
 }
 
 export const NEW_THREAD_NO_PROJECT_VALUE = "new-thread-in:no-project";
@@ -37,6 +39,7 @@ interface ProjectItemsInput {
   readonly locationByEnvironmentId: ReadonlyMap<EnvironmentId, CommandPaletteProjectLocation>;
   readonly runProject: (project: CommandPaletteProject) => Promise<void>;
   readonly pin?: (project: CommandPaletteProject) => CommandPaletteItemPin | null;
+  readonly tick?: (project: CommandPaletteProject) => ProjectTick | null;
 }
 
 /** A grouped project shows a nested checkout's icon when its own has none, as the sidebar does. */
@@ -95,7 +98,7 @@ export function buildProjectSearchItems(
       ) : (
         <ProjectLocationDescription
           location={input.locationByEnvironmentId.get(project.environmentId)}
-          workspaceRoot={project.workspaceRoot}
+          workspaceRoot={projectPlace(project)}
         />
       );
     },
@@ -158,20 +161,22 @@ export function buildNewThreadInProjectItems(
     icon: projectFaviconIcon(input),
     runProject: input.runProject,
     ...(input.pin ? { pin: input.pin } : {}),
+    ...tickedRows(input),
   });
   if (input.noProject === null) return items;
-  return items.toSpliced(newThreadNoProjectIndex(entries), 0, {
+  return items.toSpliced(items.length, 0, {
     kind: "action",
     value: NEW_THREAD_NO_PROJECT_VALUE,
     searchTerms: ["no project", "without project", "none"],
     icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
+    ...(input.tick ? { tick: null } : {}),
     ...input.noProject,
   });
 }
 
 function ProjectLocationDescription(props: {
   readonly location: CommandPaletteProjectLocation | undefined;
-  readonly workspaceRoot: string;
+  readonly workspaceRoot: ReactNode;
   readonly current?: boolean;
 }) {
   const gt = useGT();

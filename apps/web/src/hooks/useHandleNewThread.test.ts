@@ -31,6 +31,7 @@ const testState = vi.hoisted(() => {
   let openDraftRoute: { readonly kind: "draft"; readonly draftId: string } | null = null;
   let openDraftGroup: { readonly id: string; readonly name: string } | undefined;
   let draftHasExplicitModelPick = false;
+  let home: { readonly archivedAt: string | null } | null = null;
   const router = {
     state: {
       location: { href: "/" },
@@ -91,6 +92,12 @@ const testState = vi.hoisted(() => {
     disconnect(environmentId: string) {
       connectedEnvironmentIds = connectedEnvironmentIds.filter((id) => id !== environmentId);
     },
+    get home() {
+      return home;
+    },
+    runFromHome(archivedAt: string | null = null) {
+      home = { archivedAt };
+    },
     connect(environmentId: string) {
       connectedEnvironmentIds = [...connectedEnvironmentIds, environmentId];
       for (const listener of connectionListeners) listener(connectedEnvironmentIds);
@@ -123,6 +130,7 @@ const testState = vi.hoisted(() => {
       openDraftRoute = null;
       openDraftGroup = undefined;
       draftHasExplicitModelPick = false;
+      home = null;
       draftSession = {
         environmentId: "environment-ssh",
         projectId: "project-remote",
@@ -264,8 +272,9 @@ vi.mock("../state/entities", () => {
     defaultModelSelection: null,
   };
   return {
-    readProjects: () => [project],
-    readThreadShell: () => null,
+    readProjects: () => [testState.home ? { ...project, homeThreadId: "home" } : project],
+    readThreadShell: (ref: { threadId: string }) =>
+      ref.threadId === "home" ? testState.home : null,
     readThreadShells: () => [],
     useProjects: () => [],
     useThread: () => null,
@@ -281,6 +290,7 @@ vi.mock("../state/server", () => ({
   primaryServerSettingsAtom: "primary-settings",
 }));
 vi.mock("../threadRoutes", () => ({
+  buildThreadRouteParams: (ref: unknown) => ref,
   resolveThreadRouteTarget: () => testState.openDraftRoute,
 }));
 vi.mock("../uiStateStore", () => ({
@@ -295,6 +305,32 @@ import {
 } from "../components/chat/preparingComposerImages";
 import { readPendingWorkspaceDefault } from "../lib/draftWorkspaceDefaults";
 import { resolveDefaultProjectRef, useNewThreadHandler } from "./useHandleNewThread";
+
+describe("useNewThreadHandler in a project run from one conversation", () => {
+  const projectRef = { environmentId: "environment-ssh", projectId: "project-remote" } as never;
+
+  it("opens that conversation instead of a draft", async () => {
+    testState.reset(null);
+    testState.runFromHome();
+    expect(await useNewThreadHandler()(projectRef)).toBeNull();
+    expect(testState.router.navigate).toHaveBeenCalledWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "environment-ssh", threadId: "home" },
+      replace: false,
+    });
+    expect(testState.draftStore.setLogicalProjectDraftThreadId).not.toHaveBeenCalled();
+  });
+
+  it("still opens a draft for a checkout the user named, or once the conversation is archived", async () => {
+    testState.reset(null);
+    testState.runFromHome();
+    expect(
+      await useNewThreadHandler()(projectRef, { worktreePath: "/worktrees/fix" }),
+    ).not.toBeNull();
+    testState.runFromHome("2026-01-02T00:00:00.000Z");
+    expect(await useNewThreadHandler()(projectRef)).not.toBeNull();
+  });
+});
 
 describe.each([
   ["new", null],

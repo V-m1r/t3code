@@ -27,6 +27,7 @@ import {
   CommandShortcut,
 } from "./ui/command";
 import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
+import { HeadingWithDetail, ProjectTickSlot } from "./projectHome/ProjectTicks";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { Spinner } from "./ui/spinner";
 import { SearchMatchHintLine, ThreadSearchMatchExcerpt } from "./ThreadSearchMatch";
@@ -115,6 +116,7 @@ function commandPaletteRowsAreEqual(previous: CommandPaletteRow, next: CommandPa
       previous.kind === "label" &&
       next.kind === "label" &&
       previous.label === next.label &&
+      previous.detail === next.detail &&
       previous.first === next.first
     );
   }
@@ -182,7 +184,9 @@ export function CommandPaletteVirtualizedResults(props: CommandPaletteVirtualize
         renderItem={({ item: row }) =>
           row.kind === "label" ? (
             <div className={row.first ? undefined : "pt-1.5"}>
-              <CommandListHeading>{row.label}</CommandListHeading>
+              <CommandListHeading>
+                <HeadingWithDetail label={row.label} detail={row.detail} />
+              </CommandListHeading>
             </div>
           ) : row.itemIndex === null ? (
             <DisabledCommandPaletteResultRow item={row.item} />
@@ -275,6 +279,8 @@ function CommandPaletteResultContent({
     !(descriptionBelow ?? item.descriptionBelow)
       ? item.description
       : null;
+  // Anything richer than words, such as a path, takes the rest of the line and cuts itself.
+  const hasTrailingLine = inlineDescription !== null && typeof inlineDescription !== "string";
   const description = inlineDescription ? null : item.threadContentMatch ? (
     <ThreadSearchMatchExcerpt match={item.threadContentMatch} />
   ) : item.description ? (
@@ -296,7 +302,7 @@ function CommandPaletteResultContent({
             <PrefixedTitle prefix={item.titlePrefix} name={title.slice(item.titlePrefix.length)} />
           ) : (
             <span
-              className="truncate"
+              className={cn("truncate", hasTrailingLine && "max-w-[60%] shrink-0")}
               dir={typeof title === "string" ? textDirection(title) : undefined}
             >
               {title}
@@ -304,7 +310,10 @@ function CommandPaletteResultContent({
           )}
           {inlineDescription ? (
             <span
-              className="min-w-0 max-w-[45%] shrink-0 truncate text-muted-foreground/70 text-xs"
+              className={cn(
+                "min-w-0 max-w-[45%] shrink-0 truncate text-muted-foreground/70 text-xs",
+                hasTrailingLine && "flex max-w-none flex-1 text-clip",
+              )}
               dir={
                 typeof inlineDescription === "string" ? textDirection(inlineDescription) : undefined
               }
@@ -348,12 +357,14 @@ const CommandPaletteResultRow = memo(function CommandPaletteResultRow(props: {
         props.item.shortcutContext && { context: props.item.shortcutContext },
       )
     : null;
+  const tick = props.item.kind === "action" ? props.item.tick : undefined;
 
   return (
     <CommandItem
       {...(props.index === undefined ? {} : { index: props.index })}
       value={props.item.value}
       active={props.isActive}
+      ticked={tick?.ticked}
       aria-busy={props.isPending || undefined}
       {...(props.item.kind === "action" && props.item.checked !== undefined
         ? { "aria-checked": props.item.checked }
@@ -377,6 +388,7 @@ const CommandPaletteResultRow = memo(function CommandPaletteResultRow(props: {
         props.onExecuteItem(props.item);
       }}
     >
+      <ProjectTickSlot tick={tick} />
       <CommandPaletteResultContent item={props.item} />
       {props.item.titleTrailingContent}
       {props.isPending ? (

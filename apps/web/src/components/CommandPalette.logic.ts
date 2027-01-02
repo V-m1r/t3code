@@ -46,6 +46,8 @@ import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import type { Project, SidebarThreadSummary, Thread } from "../types";
+import type { ProjectTick } from "./projectHome/ProjectTicks";
+import type { NewThreadListPreset } from "./projectHome/useNewThreadList";
 
 export const RECENT_THREAD_LIMIT = 12;
 export const ITEM_ICON_CLASS = "size-4 text-icon-muted";
@@ -93,7 +95,8 @@ export interface WorkspaceFolderPickerTarget {
 }
 
 export type CommandPaletteOpenIntent =
-  | { readonly kind: "new-thread-in" | "change-theme" }
+  | { readonly kind: "change-theme" }
+  | ({ readonly kind: "new-thread-in" } & NewThreadListPreset)
   | { readonly kind: "change-workspace-folder"; readonly target: WorkspaceFolderPickerTarget }
   | {
       readonly kind: "add-project";
@@ -126,7 +129,7 @@ export type CommandPaletteUiAction =
       readonly linkedThreads?: CommandPaletteLinkedThreads;
     }
   | { readonly _tag: "OpenAddProject"; readonly draftId?: DraftId }
-  | { readonly _tag: "OpenNewThreadIn" }
+  | { readonly _tag: "OpenNewThreadIn"; readonly preset?: NewThreadListPreset }
   | { readonly _tag: "OpenWorkspaceFolder"; readonly target: WorkspaceFolderPickerTarget }
   | { readonly _tag: "OpenChangeTheme" }
   | {
@@ -193,7 +196,7 @@ export function reduceCommandPaletteUiState(
     case "OpenWorkspaceFolder":
       return openWithIntent({ kind: "change-workspace-folder", target: action.target });
     case "OpenNewThreadIn":
-      return openWithIntent({ kind: "new-thread-in" });
+      return openWithIntent({ kind: "new-thread-in", ...action.preset });
     case "OpenChangeTheme":
       return openWithIntent({ kind: "change-theme" });
   }
@@ -256,6 +259,8 @@ export interface CommandPaletteActionItem extends CommandPaletteItem {
   readonly run: () => Promise<void>;
   /** A pin toggle on the row, also reached with the pin shortcut while the row is highlighted. */
   readonly pin?: CommandPaletteItemPin;
+  /** A tick box in front of the row, to pick several projects. Null keeps the space for one. */
+  readonly tick?: ProjectTick | null;
   /** Set on toggle rows; exposed to assistive technology as `aria-checked`. */
   readonly checked?: boolean;
 }
@@ -276,6 +281,8 @@ export interface CommandPaletteSubmenuItem extends CommandPaletteItem {
 export interface CommandPaletteGroup {
   readonly value: string;
   readonly label: string;
+  /** Said at the end of the label's line. */
+  readonly labelDetail?: string | undefined;
   readonly items: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
 }
 
@@ -333,6 +340,7 @@ export type CommandPaletteRow =
       readonly kind: "label";
       readonly key: string;
       readonly label: string;
+      readonly detail?: string | undefined;
       readonly first: boolean;
     }
   | {
@@ -352,6 +360,7 @@ export function buildCommandPaletteRows(groups: ReadonlyArray<CommandPaletteGrou
         kind: "label",
         key: `group:${group.value}`,
         label: group.label,
+        detail: group.labelDetail,
         first: rows.length === 0,
       });
     }
@@ -428,6 +437,8 @@ export function buildProjectActionItems(input: {
   renderTrailingContent?: (project: CommandPaletteProject) => ReactNode;
   shortcutCommand?: KeybindingCommand;
   pin?: (project: CommandPaletteProject) => CommandPaletteItemPin | null;
+  /** Rows with a box keep their description on the title's line. */
+  tick?: ((project: CommandPaletteProject) => ProjectTick | null) | undefined;
 }): CommandPaletteActionItem[] {
   return input.projects.map((project) => {
     const pin = input.pin?.(project) ?? null;
@@ -448,6 +459,7 @@ export function buildProjectActionItems(input: {
       icon: input.icon(project),
       ...(input.shortcutCommand !== undefined ? { shortcutCommand: input.shortcutCommand } : {}),
       ...(pin ? { pin } : {}),
+      ...(input.tick ? { tick: input.tick(project), descriptionBelow: false } : {}),
       run: async () => {
         await input.runProject(project);
       },

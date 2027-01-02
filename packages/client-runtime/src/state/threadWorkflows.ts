@@ -1,3 +1,4 @@
+import { ordinaryCaptain } from "@t3tools/shared/projectHome";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
@@ -243,7 +244,7 @@ export function getUserQueuedThreadRuns(
 
   // Like the captain's conversation, its queue shows only messages the user wrote.
   // Wait for attribution before offering a queued run for editing.
-  if (projection.thread.captain != null) {
+  if (ordinaryCaptain(projection.thread) !== null) {
     const userMessageIds = new Set(
       projection.messages
         .filter(

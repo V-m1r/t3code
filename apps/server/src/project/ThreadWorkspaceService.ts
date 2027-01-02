@@ -1,5 +1,6 @@
 import { CommandId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import type { ThreadWorkspaceDestination } from "@t3tools/contracts/rpc";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -24,6 +25,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import { isUnreachableFolder } from "../workspace/WorkspacePaths.ts";
 import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
 import * as ProjectService from "./ProjectService.ts";
+import { makeProjectThreadMove } from "./projectThreadMove.ts";
 
 export class ThreadWorkspaceError extends Schema.TaggedError<ThreadWorkspaceError>()(
   "ThreadWorkspaceError",
@@ -58,7 +60,12 @@ export class ThreadWorkspaceService extends Context.Service<
       readonly threadId: ThreadId;
       readonly target: ThreadWorkspaceDestination;
     }) => Effect.Effect<
-      { readonly projectId: ProjectId; readonly cwd: string },
+      {
+        readonly projectId: ProjectId;
+        readonly cwd: string;
+        /** Repositories the destination did not have before this thread came. */
+        readonly addedFolders?: ReadonlyArray<string>;
+      },
       ThreadWorkspaceError
     >;
     /**
@@ -83,6 +90,7 @@ const make = Effect.gen(function* () {
     fileSystem.realPath(folder).pipe(Effect.orElseSucceed(() => folder));
 
   const fail = (reason: string) => (cause: unknown) => new ThreadWorkspaceError({ reason, cause });
+  const projectMove = yield* makeProjectThreadMove(workspaceFailure);
 
   const promote: ThreadWorkspaceService["Service"]["promote"] = Effect.fn(
     "ThreadWorkspaceService.promote",
@@ -226,6 +234,13 @@ const make = Effect.gen(function* () {
       if (thread.lineage.sideChat && target.type === "project") {
         return yield* new ThreadWorkspaceError({ reason: "Side chats cannot change projects." });
       }
+      if (
+        thread.captain?.project === true &&
+        (target.type === "project" || target.type === "scratch")
+      )
+        return yield* new ThreadWorkspaceError({
+          reason: "A project's main conversation cannot leave the project.",
+        });
       // A retry after a failed task update is already in No project. Reuse its folder below.
       const recoverToScratch =
         thread.lineage.sideChat &&
@@ -361,7 +376,10 @@ const make = Effect.gen(function* () {
         return { projectId, cwd: repaired.workspaceRoot };
       }
       let worktreePath: string | null = null;
-      if (directoryTarget?.type === "directory") {
+      let missing: ReadonlyArray<ProjectTrackedFolder> = [];
+      if (target.type === "project" && !isScratch) {
+        ({ worktreePath, missing } = yield* projectMove.planProjectMove(thread, project));
+      } else if (directoryTarget?.type === "directory") {
         worktreePath = yield* fileSystem
           .realPath(directoryTarget.path)
           .pipe(
@@ -370,7 +388,12 @@ const make = Effect.gen(function* () {
             ),
           );
       } else if (isScratch) {
-        if (thread.projectId === projectId && thread.worktreePath !== null) {
+        const scratchRoot = Option.getOrUndefined(yield* managedFolders.scratchRoot);
+        if (
+          thread.worktreePath !== null &&
+          (thread.projectId === projectId ||
+            projectMove.isScratchFolder(thread.worktreePath, scratchRoot))
+        ) {
           const existingPath = thread.worktreePath;
           const exists = yield* folderExists(existingPath);
           if (exists) worktreePath = existingPath;
@@ -400,7 +423,10 @@ const make = Effect.gen(function* () {
               expectedWorktreePath: thread.worktreePath,
               ...(recoverToScratch ? { recoverToScratch: true } : {}),
             })
-            .pipe(Effect.mapError(workspaceFailure("Could not change the thread's workspace.")));
+            .pipe(
+              Effect.mapError(workspaceFailure("Could not change the thread's workspace.")),
+              projectMove.bringing(projectId, missing),
+            );
           // Read after the commit, which a retry no longer repeats for the threads that followed.
           // A folder change moved the thread alone, and a child can be in another project.
           const followed =
@@ -424,7 +450,11 @@ const make = Effect.gen(function* () {
           );
         }),
       );
-      return { projectId, cwd: worktreePath ?? project.workspaceRoot };
+      return {
+        projectId,
+        cwd: worktreePath ?? project.workspaceRoot,
+        ...(missing.length === 0 ? {} : { addedFolders: missing.map((folder) => folder.path) }),
+      };
     },
     (effect, input) => moves.withLock(input.threadId, effect),
   );

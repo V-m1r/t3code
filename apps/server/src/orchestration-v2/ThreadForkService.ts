@@ -1,3 +1,4 @@
+import { ordinaryCaptain } from "@t3tools/shared/projectHome";
 import { ContextTransferId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2Actor,
@@ -126,7 +127,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
         ...(input.group === undefined ? {} : { group: input.group }),
-        ...(captain ? { captainEndedAt: DateTime.formatIso(input.createdAt) } : {}),
+        ...(ordinaryCaptain({ captain })
+          ? { captainEndedAt: DateTime.formatIso(input.createdAt) }
+          : {}),
         // PR context follows the conversation; watches and review ownership stay with the source.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(
           ({ watch: _watch, endedWatch: _endedWatch, reviewTarget: _reviewTarget, ...link }) =>

@@ -154,7 +154,10 @@ function TooltipPositioner({
       className={cn(
         "pointer-events-none z-[140] max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none motion-reduce:transition-none",
         // Defer repositioning until the popup's fade finishes when its trigger scrolls away.
-        holdPositionOnExit && "data-closed:delay-(--default-transition-duration)",
+        holdPositionOnExit
+          ? "data-closed:delay-(--default-transition-duration)"
+          : // A trigger that was removed measures (0,0), and the fading popup would fly there.
+            "data-anchor-hidden:opacity-0",
         instantPosition && "transition-none",
       )}
       collisionPadding={{

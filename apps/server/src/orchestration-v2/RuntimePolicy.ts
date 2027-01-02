@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -16,6 +17,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import { makeReadProjectPolicy } from "./projectPolicy.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
@@ -135,10 +137,12 @@ export const layerFromProjectStore: Layer.Layer<
   | ServerSettings.ServerSettingsService
   | WorkspaceFolders.WorkspaceFolders
   | AgentSourceControlEnvironment.AgentSourceControlEnvironment
+  | SqlClient.SqlClient
 > = Layer.effect(
   RuntimePolicyV2,
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
+    const readProjectPolicy = yield* makeReadProjectPolicy;
     const agentEnvironment = yield* AgentSourceControlEnvironment.AgentSourceControlEnvironment;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -220,9 +224,23 @@ export const layerFromProjectStore: Layer.Layer<
         const [workspace, environment] = yield* Effect.all([readWorkspace, readEnvironment], {
           concurrency: 2,
         });
+        const project = yield* readProjectPolicy(input.thread).pipe(
+          Effect.mapError(
+            (cause) =>
+              new RuntimePolicyResolveError({
+                projectId: input.thread.projectId,
+                providerInstanceId: input.modelSelection.instanceId,
+                cause,
+              }),
+          ),
+        );
         return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           ...policy,
-          ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
+          ...(project === undefined
+            ? workspace === undefined || workspace.folders.length === 0
+              ? {}
+              : { workspace }
+            : { workspace: { folders: [], extraRoots: [], ...workspace, project } }),
           ...(Object.keys(environment).length === 0 ? {} : { environment }),
         });
       }),

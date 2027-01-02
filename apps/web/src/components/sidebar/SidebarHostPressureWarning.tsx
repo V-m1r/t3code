@@ -28,7 +28,7 @@ import { memo, useId } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { formatBytes } from "../../lib/formatBytes";
-import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
+import { readIsProjectHome, useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
 import { canMoveThreadsAtom, openThreadHandoffDialog } from "../../state/threadHandoff";
 import { textDirection } from "../../textDirection";
@@ -253,6 +253,7 @@ function HostPressureAgentRow(props: {
     useAtomValue(canMoveThreadsAtom(props.environmentId)) &&
     reportsBlockers &&
     thread !== null &&
+    !readIsProjectHome(thread) &&
     threadCanMoveNow(thread);
   const name =
     thread?.title ??

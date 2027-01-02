@@ -1,4 +1,5 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { threadsElsewhere } from "./projectThreadsElsewhere.ts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -15,7 +16,8 @@ import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 // A linked machine with Thread groups on answers with groups; this machine's setting still decides.
-const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
+export const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) =>
+  thread;
 
 const UNMATCHED_WAIT_CODES = {
   finished: "task_not_found_finished",
@@ -187,7 +189,9 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.listThreads(scope, input);
+        const listed = yield* service.listThreads(scope, input);
+        const elsewhere = yield* threadsElsewhere(scope, input);
+        return elsewhere.length === 0 ? listed : { ...listed, elsewhere };
       }),
     ),
     (_input, _environmentId, listed) =>
@@ -265,6 +269,8 @@ const handlers = {
             environmentId: input.environmentId,
             projectId: input.projectId,
             continuationPrompt: input.continuationPrompt,
+            threadIds: input.threadIds,
+            stay: input.stay,
           })
           .pipe(
             Effect.mapError(
@@ -286,7 +292,11 @@ const handlers = {
           label: proposed.label ?? null,
           message: `The user was asked to confirm the move${
             proposed.label === undefined ? "" : ` to ${proposed.label}`
-          } in a card. End your turn: the thread moves if they accept and stays here if they decline. Do not ask again.`,
+          } in a card. End your turn: ${
+            proposed.movesProject === true
+              ? "the card shows what moves and what stays, and it moves if they accept"
+              : "the thread moves if they accept and stays here if they decline"
+          }. Do not ask again.`,
         };
       }),
   ),

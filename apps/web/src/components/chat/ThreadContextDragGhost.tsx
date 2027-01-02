@@ -1,3 +1,4 @@
+import { cn } from "~/lib/utils";
 import { MessagesSquareIcon } from "lucide-react";
 import { createPortal } from "react-dom";
 
@@ -30,6 +31,16 @@ export function ThreadContextDragGhost() {
           +{ghost.count - 1}
         </span>
       ) : null}
+      {ghost.note === undefined ? null : (
+        <span
+          className={cn(
+            "shrink-0 text-xs",
+            ghost.note.refused ? "text-warning-foreground" : "text-secondary-label",
+          )}
+        >
+          {ghost.note.text}
+        </span>
+      )}
     </div>,
     document.body,
   );

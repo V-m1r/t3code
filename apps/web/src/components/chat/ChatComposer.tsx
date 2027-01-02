@@ -611,6 +611,8 @@ export interface ChatComposerProps {
   reportedModelSelection?: ModelSelection | null;
   activeProjectId: ProjectId | null;
   projectName?: string | undefined;
+  /** What the empty box says on the main thread of a project. */
+  homePlaceholder?: string | undefined;
 
   compactThreadUnavailable: boolean;
   compactDisabled: boolean;
@@ -853,6 +855,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     reportedModelSelection,
     activeProjectId,
     projectName,
+    homePlaceholder,
     compactThreadUnavailable,
     compactDisabled,
     resolvedTheme,
@@ -5577,7 +5580,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             ? gt`Choose a project above to start a thread`
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                              : (offeredPromptSuggestion ??
+                                homePlaceholder ??
+                                m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
                     offerId={offer?.runId ?? null}
                     placeholderSuffix={

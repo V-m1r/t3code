@@ -22,6 +22,7 @@ import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
+import { makeProjectHomeNotices } from "./projectHomeNotices.ts";
 
 const NOTICE_WAIT = Duration.hours(24);
 /** A notice that expired while the server was down still gets one look at its run. */
@@ -68,6 +69,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const forwarding = yield* PeerForwarding.PeerForwarding;
+  const projectHome = yield* makeProjectHomeNotices;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -107,8 +109,9 @@ const make = Effect.gen(function* () {
     }
     const caller = yield* readCaller(notice.callerId);
     if (caller === undefined) return undefined;
-    const result = yield* forwarding
-      .waitForThread(
+    const questions = yield* projectHome.questionsOf(notice, noticeKey(notice));
+    const result = yield* Effect.suspend(() =>
+      forwarding.waitForThread(
         {
           environmentId: hereId,
           requestNamespace: `launch-notice:${notice.callerId}`,
@@ -121,22 +124,27 @@ const make = Effect.gen(function* () {
           capabilities: new Set(["orchestration"]),
           issuedAt: 0,
         },
-        notice.environmentId,
+        notice.environmentId!,
         { ...wait, timeoutMs: REMOTE_WAIT_MS },
-      )
-      .pipe(
-        Effect.repeat({
-          while: (waited) => waited.timedOut,
-          schedule: Schedule.spaced("1 second"),
-        }),
-        // Every other code is a refusal no retry changes. This one is also how a machine that is
-        // restarting or out of reach reads.
-        Effect.retry({
-          schedule: retryBackoff,
-          while: (error) => error.code === "orchestration_error",
-        }),
-        Effect.timeoutOption(remaining),
-      );
+        questions.cursor(),
+      ),
+    ).pipe(
+      Effect.tap(questions.tell),
+      Effect.repeat({
+        while: (waited) =>
+          waited.timedOut ||
+          (waited.pendingQuestionRequestIds !== undefined && waited.resultRun === undefined),
+        schedule: Schedule.spaced("1 second"),
+      }),
+      // Every other code is a refusal no retry changes. This one is also how a machine that is
+      // restarting or out of reach reads.
+      Effect.retry({
+        schedule: retryBackoff,
+        while: (error) =>
+          error._tag === "OrchestratorMcpFailure" && error.code === "orchestration_error",
+      }),
+      Effect.timeoutOption(remaining),
+    );
     return Option.match(result, {
       onNone: () => undefined,
       onSome: (waited) => waited.resultRun?.status ?? waited.status,
@@ -146,6 +154,7 @@ const make = Effect.gen(function* () {
   const deliver = Effect.fn("LaunchNotices.deliver")(function* (notice: StoredNotice) {
     const status = yield* awaitEnd(notice);
     if (status === undefined || (yield* readCaller(notice.callerId)) === undefined) return;
+    if (yield* projectHome.isToldAsHome(notice)) return;
     const { environmentId, threadId } = notice;
     // Stable ids make a second delivery of the same notice a replay.
     const key = noticeKey(notice);

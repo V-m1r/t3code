@@ -74,6 +74,7 @@ import {
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath } from "@t3tools/shared/path";
+import { ordinaryCaptain } from "@t3tools/shared/projectHome";
 import * as CommandRelay from "../mcp/CommandRelay.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
@@ -1024,8 +1025,9 @@ export const layerWithOptions = (
               return {
                 // A captain's threads see their work through, as threads of the user do.
                 subagent:
-                  parentId !== null && (yield* projectionStore.getThread(parentId)).captain == null,
-                captain: captain != null,
+                  parentId !== null &&
+                  ordinaryCaptain(yield* projectionStore.getThread(parentId)) === null,
+                captain: ordinaryCaptain({ captain }) !== null,
               };
             }).pipe(
               // A failed read must not hand a captain every tool.

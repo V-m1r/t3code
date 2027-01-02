@@ -56,6 +56,7 @@ import {
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
 import * as LaunchNotices from "../../LaunchNotices.ts";
+import { hearsBack } from "../../projectHomeNotices.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
@@ -71,6 +72,7 @@ import {
   unavailable,
 } from "../../threadAccess.ts";
 import { ThreadToolkit } from "../thread/tools.ts";
+import { arrivingInProject, receiveProject, reportToProject } from "./projectMoveHandlers.ts";
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
@@ -104,7 +106,7 @@ function worktreeCheckHint(
   strategy: { readonly startFromOrigin?: boolean | undefined },
 ) {
   if (error._tag === "TaskFolderError")
-    return "Pass `repositories` paths from the project's tracked Git folders.";
+    return "Pass each of `repositories` by the name or full path of one of the project's tracked Git folders.";
   if (error._tag === "ThreadLaunchRepositoryUnusableError")
     return `Fix the repository's Git configuration, or use workspaceStrategy: {type: "root"}.`;
   if (error._tag === "ThreadLaunchNotRepositoryError")
@@ -714,7 +716,7 @@ const launchesThread = McpToolAccess.startsThreads(
       const thread = result.projection.thread;
       const run = ThreadLaunch.initialRun(result, messageId);
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
-      if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
+      if (hearsBack(input, caller) && caller !== undefined && run !== undefined)
         yield* (yield* LaunchNotices.LaunchNotices).watch({
           callerId: caller.id,
           environmentId: null,
@@ -743,7 +745,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       Effect.gen(function* () {
         const { scope, threads, caller } = yield* loadCaller();
         const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-        if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+        if (hearsBack(input, caller) && caller !== undefined && launched.runId !== null)
           yield* (yield* LaunchNotices.LaunchNotices).watch({
             callerId: caller.id,
             environmentId,
@@ -808,6 +810,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "A bundle lands in a new worktree; omit worktreePath.",
           });
+        const arrival = yield* arrivingInProject({
+          input,
+          project,
+          client: scope.client,
+          fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
+          uploadOwner,
+          scripts: withSavedProjectSettings.pipe(Effect.map((saved) => saved(project).scripts)),
+        });
         const worktreePath =
           input.worktreePath === undefined
             ? undefined
@@ -840,7 +850,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const imports = yield* ThreadImportService.ThreadImportService;
         const bundle = input.bundle;
         const workspace =
-          bundle === undefined
+          arrival.workspace ??
+          (bundle === undefined
             ? scratch
             : () =>
                 handoffs.applyBundle({
@@ -851,7 +862,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   bundle,
                   subagentBranches: input.subagentBranches,
                   uploadOwner,
-                });
+                }));
         // A moved thread keeps its group only where Thread groups is on.
         const { group, ...moved } = input;
         return yield* imports
@@ -864,6 +875,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             interactionMode,
             linkOrigin,
             ...(workspace === undefined ? {} : { workspace }),
+            onLanded: arrival.onLanded,
+            notes: arrival.notes,
           })
           .pipe(
             Effect.mapError(
@@ -882,6 +895,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     // A moved thread carries the link that moved it, like a launch.
     "stamped",
   ),
+  t3_project_receive: McpToolAccess.writesEnvironment(receiveProject, { linkedCallers: "allowed" }),
+  t3_project_report: McpToolAccess.writesEnvironment(reportToProject, { linkedCallers: "allowed" }),
   t3_project_list: McpToolAccess.afterForwarding(
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {

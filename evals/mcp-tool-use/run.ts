@@ -77,6 +77,7 @@ import {
 import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { bareThreadLinkHref, formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
+import { buildProjectInstructions } from "@t3tools/provider-core/server/projectInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import {
@@ -446,6 +447,8 @@ export const McpToolUseCase = Schema.Struct({
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
+    /** The thread is the home of the project with this title, so T3 adds the home's role. */
+    projectHome: Schema.optional(Schema.String),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     /** The linked thread that delegated here, and this environment's name, for T3's sender note. */
@@ -719,6 +722,12 @@ const visibleT3Tools = (options: {
       !(options.outsideClient === true && hiddenFromOutsideClients.has(tool.name)),
   );
 
+const homeWorkspace = (title: string) => ({
+  folders: [],
+  extraRoots: [],
+  project: { title, instructions: "", isHome: true },
+});
+
 /**
  * T3's Claude Code options for an eval thread: its system prompt append and its hooks. `device` and
  * `browser` say whether the thread holds the `device` and `preview` capabilities, as agent device
@@ -729,6 +738,7 @@ const claudeQueryOptions = (
   device = true,
   browser = true,
   agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+  projectHome?: string,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
@@ -739,6 +749,7 @@ const claudeQueryOptions = (
     nativeThreadId: "mcp-tool-use-eval",
     resume: false,
     cwd: null,
+    ...(projectHome === undefined ? {} : { workspace: homeWorkspace(projectHome) }),
     mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
     agentFeedback,
     deviceToolsAvailable: device,
@@ -755,8 +766,9 @@ export const t3SystemAppend = (
   device = true,
   browser = true,
   agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+  projectHome?: string,
 ) => {
-  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback);
+  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback, projectHome);
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
     return systemPrompt.append;
   }
@@ -859,6 +871,8 @@ export const buildBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: AgentFeedbackMode;
+    /** The title of the project this thread is the home of. */
+    readonly projectHome?: string | undefined;
     readonly arm?: Arm;
   },
 ) => {
@@ -887,7 +901,13 @@ export const buildBase = (
     options.nativeSubagent || options.outsideClient
       ? ""
       : forArm(
-          t3SystemAppend(model, options.deviceAccess, options.browserAccess, options.agentFeedback),
+          t3SystemAppend(
+            model,
+            options.deviceAccess,
+            options.browserAccess,
+            options.agentFeedback,
+            options.projectHome,
+          ),
           options.arm,
         );
   const modelLine = `You are powered by the model named ${MODELS[model]}. The exact model ID is ${model}.`;
@@ -957,6 +977,8 @@ const buildCodexBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: AgentFeedbackMode;
+    /** The title of the project this thread is the home of. */
+    readonly projectHome?: string | undefined;
     readonly arm?: Arm;
   },
 ): Base => {
@@ -1007,6 +1029,11 @@ const buildCodexBase = (
     ...Object.entries(options.outsideClient ? {} : context).map(([key, entry]) =>
       message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`),
     ),
+    ...(options.projectHome === undefined
+      ? []
+      : buildProjectInstructions({ workspace: homeWorkspace(options.projectHome) }).map((value) =>
+          message(value),
+        )),
   );
   const nativeTools = input
     .flatMap((item) =>
@@ -3988,6 +4015,7 @@ const main = Effect.gen(function* () {
     browserAccess: boolean,
     forge: boolean,
     agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+    projectHome?: string,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -4002,6 +4030,7 @@ const main = Effect.gen(function* () {
               deviceAccess,
               browserAccess,
               agentFeedback,
+              projectHome,
               arm: flags.arm,
             }),
           ),
@@ -4018,6 +4047,7 @@ const main = Effect.gen(function* () {
               deviceAccess,
               browserAccess,
               agentFeedback,
+              projectHome,
               arm: flags.arm,
             });
             return role === "native-subagent"
@@ -4029,9 +4059,9 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}`;
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${setup.projectHome ?? ""}`;
   const base = yield* buildFor("top", true, true, true);
-  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}`, base]]);
+  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}:`, base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
@@ -4050,6 +4080,7 @@ const main = Effect.gen(function* () {
         browser === "true",
         forge === "true",
         feedback as AgentFeedbackMode,
+        testCase.setup.projectHome,
       ),
     );
   }

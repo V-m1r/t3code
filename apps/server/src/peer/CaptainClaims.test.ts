@@ -313,6 +313,22 @@ live(
 );
 
 live(
+  "a project's main thread takes over no thread on another machine",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* here.orchestrator.dispatch({
+      type: "project-home.record",
+      commandId: CommandId.make("command:home"),
+      threadId: captainId,
+      isHome: true,
+    });
+    const refused = yield* move(here, "take").pipe(Effect.flip);
+    assert.include(refused.message, "in the project's copy on that machine");
+    assert.isUndefined((yield* there.read(loginId)).delegatedFrom);
+  }),
+);
+
+live(
   "work under way there wakes a captain that has not run yet",
   Effect.gen(function* () {
     const { here, there } = yield* setup();

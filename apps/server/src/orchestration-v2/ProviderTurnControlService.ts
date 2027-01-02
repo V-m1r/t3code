@@ -1,5 +1,6 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
+import { ordinaryCaptain } from "@t3tools/shared/projectHome";
 import {
   MessageId,
   ProviderSessionId,
@@ -465,7 +466,7 @@ export const layer: Layer.Layer<
               records: message.context?.records ?? [],
             }),
           );
-          const { captain } = yield* projections.getThread(input.threadId);
+          const captain = ordinaryCaptain(yield* projections.getThread(input.threadId));
           const untoldMoves =
             captain == null ? [] : yield* readUntoldMoves(projections, input.threadId);
           const captainText =

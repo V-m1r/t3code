@@ -1,3 +1,4 @@
+import { isProjectReplyItem } from "@t3tools/shared/projectHome";
 import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2TurnItemJson,
@@ -722,7 +723,9 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             };
             const page = visual.hidden ? undefined : htmlRenderFromToolItem(tool);
             const sent =
-              page || !input.findSentMessages ? undefined : sentMessageFromToolItem(tool);
+              page || !input.findSentMessages || isProjectReplyItem({ id: visual.turn_item_id })
+                ? undefined
+                : sentMessageFromToolItem(tool);
             if (sent !== undefined) {
               const key = new TextKey({
                 text: sent,

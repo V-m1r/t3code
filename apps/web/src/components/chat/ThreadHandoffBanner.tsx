@@ -10,6 +10,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import { mSource, msg, useGT } from "gt-react";
 import { ArrowUpRightIcon, MonitorUpIcon, TriangleAlertIcon } from "lucide-react";
@@ -18,7 +19,8 @@ import { useState } from "react";
 import { environmentCatalog } from "~/connection/catalog";
 import type { MessageResolver } from "~/i18n/messages";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useConnectedEnvironmentIds } from "~/state/environments";
+import { useVisibleThreadShells } from "~/state/entities";
+import { useConnectedEnvironmentIds, useEnvironmentConnected } from "~/state/environments";
 import {
   canMoveThreadsAtom,
   dismissedThreadHandoffsAtom,
@@ -71,6 +73,28 @@ export function ThreadHandoffFollower({
       to="/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId"
       params={linkedThreadRouteParams({ viaEnvironmentId: shell.environmentId, ...there })}
       search={{ connect: true }}
+      replace
+    />
+  );
+}
+
+/**
+ * Takes a link to a thread to where that one continues, while the machine it left cannot say so
+ * itself: it is off, or this app never knew it.
+ */
+export function ThreadContinuationFollower({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const answers = useEnvironmentConnected(threadRef.environmentId);
+  const connected = useConnectedEnvironmentIds();
+  const continuation = useVisibleThreadShells(!answers).find(
+    (thread) =>
+      thread.movedFrom?.threadId === threadRef.threadId &&
+      thread.movedFrom.environmentId === threadRef.environmentId &&
+      connected.includes(thread.environmentId),
+  );
+  return continuation === undefined ? null : (
+    <Navigate
+      to="/$environmentId/$threadId"
+      params={buildThreadRouteParams(scopeThreadRef(continuation.environmentId, continuation.id))}
       replace
     />
   );

@@ -45,6 +45,8 @@ export const makeCapturingCodexAdapter = (
     readonly modelSelection: ModelSelection;
     /** Holds each turn open until this completes, so a test can act mid-turn. */
     readonly holdTurn?: Effect.Effect<void>;
+    /** The same, chosen by what the turn was asked. */
+    readonly holdTurnFor?: (text: string) => Effect.Effect<void>;
   },
 ) =>
   ({
@@ -190,7 +192,8 @@ export const makeCapturingCodexAdapter = (
                   text: turnInput.message.text,
                 },
               ]);
-              if (options.holdTurn !== undefined) {
+              const hold = options.holdTurnFor?.(turnInput.message.text) ?? options.holdTurn;
+              if (hold !== undefined) {
                 // Ends the turn later, as a live provider does; startTurn returns now.
                 // Until then the turn is running, so Stop and steering can target it.
                 yield* PubSub.publish(
@@ -201,7 +204,7 @@ export const makeCapturingCodexAdapter = (
                   `provider-turn:${turnInput.threadId}:${turnInput.runOrdinal}`,
                 );
                 const fiber = yield* Effect.forkDetach(
-                  options.holdTurn.pipe(
+                  hold.pipe(
                     Effect.andThen(finishTurn(turnInput)),
                     Effect.ensuring(Effect.sync(() => heldTurns.delete(providerTurnId))),
                   ),

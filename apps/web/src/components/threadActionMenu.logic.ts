@@ -6,6 +6,7 @@ import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled"
 import { mSource, msg } from "gt-react";
 
 import type { MessageResolver } from "../i18n/messages";
+import { buildMoveMenuItems, type MoveMenuId } from "./projectHome/moveToProjectMenu";
 
 export type ThreadActionMenuId =
   | "find"
@@ -34,6 +35,7 @@ export type ThreadActionMenuId =
   | "hand-off"
   | "share-guest"
   | "move-workspace"
+  | MoveMenuId
   | "continue-elsewhere"
   | "copy"
   | "copy-path"
@@ -155,6 +157,8 @@ export interface ThreadActionMenuState {
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
   readonly canMoveWorkspace?: boolean;
+  /** The projects of several repositories the thread can join. Null when it cannot move. */
+  readonly moveTargets?: ReadonlyArray<{ readonly id: string; readonly title: string }> | null;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
@@ -181,6 +185,7 @@ export type SidebarThreadMenuState = Omit<
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
   return ![
     "find",
+    "move-project",
     "organize",
     "hand-off",
     "popout",
@@ -553,6 +558,7 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      ...buildMoveMenuItems(state.moveTargets, resolve).map(({ icon: _icon, ...item }) => item),
       ...submenuOrSingle(
         {
           id: "organize",
@@ -711,6 +717,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...buildMoveMenuItems(state.moveTargets, resolve),
     ...(state.canContinueElsewhere
       ? [
           {

@@ -20,6 +20,7 @@ import {
   readUntoldMoves,
 } from "./captain.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { recordProjectReply } from "./projectHomeRole.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 /** Threads moved together arrive as separate moves, and one wake covers them. */
@@ -92,6 +93,8 @@ const make = Effect.gen(function* () {
       const runId = event.payload.id;
       const thread = yield* projections.getThread(threadId);
       if (thread.captain == null || thread.archivedAt !== null || thread.deletedAt !== null) return;
+      if (thread.captain.project === true)
+        return yield* recordProjectReply(engine, projections, event.payload);
       if (status !== "completed") {
         if (thread.captain.status === undefined) return;
         yield* engine.dispatch({

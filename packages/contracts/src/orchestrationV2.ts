@@ -93,6 +93,7 @@ import {
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
 import { PROJECT_TRACKED_FOLDERS_MAX, ProjectIconOverride } from "./project.ts";
+import { ProjectMoveRecord, ProjectMoveRequest } from "./projectMove.ts";
 import {
   TurnTokenUsage,
   ToolActivitySurface,
@@ -187,6 +188,12 @@ export type OrchestrationV2ThreadReference = typeof OrchestrationV2ThreadReferen
 export const OrchestrationV2MovedFrom = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
+  /** Branches that arrived under another name, because the machine here has its own work on them. */
+  renamedBranches: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ repository: Schema.String, branch: GitRefName, renamedTo: GitRefName }),
+    ),
+  ),
 });
 export type OrchestrationV2MovedFrom = typeof OrchestrationV2MovedFrom.Type;
 
@@ -209,6 +216,26 @@ const OrchestrationV2ThreadHandoffBundle = Schema.Struct({
   tip: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
   snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
 });
+
+/** The same for one repository of a thread that works in several. */
+export const OrchestrationV2ThreadHandoffRepository = Schema.Struct({
+  /** Names the repository on every machine: its remote, not its folder. */
+  key: TrimmedNonEmptyString.check(Schema.isMaxLength(1_024)),
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  bundle: OrchestrationV2ThreadHandoffBundle,
+  /** It has an `.env` file where it comes from, which does not travel. */
+  hasEnvFile: Schema.optionalKey(Schema.Literal(true)),
+  subagentBranches: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        branch: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
+        commit: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+      }),
+    ),
+  ),
+});
+export type OrchestrationV2ThreadHandoffRepository =
+  typeof OrchestrationV2ThreadHandoffRepository.Type;
 
 /**
  * A thread moving to a linked environment. `pending` waits for the thread's turn to end;
@@ -235,6 +262,20 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
     confirmingImport: Schema.optionalKey(Schema.Literal(true)),
     sentBundle: Schema.optionalKey(OrchestrationV2ThreadHandoffBundle),
     sentScratch: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+    sentRepositories: Schema.optionalKey(Schema.Array(OrchestrationV2ThreadHandoffRepository)),
+    /** The project folder's own files, which go with the main thread. */
+    sentFiles: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+    /** Set when it goes as part of its project's move. */
+    projectMove: Schema.optionalKey(
+      Schema.Struct({
+        moveId: TrimmedNonEmptyString,
+        /** It is the project's main thread, and becomes that there. */
+        home: Schema.optionalKey(Schema.Literal(true)),
+        leaveFiles: Schema.optionalKey(Schema.Literal(true)),
+        /** It had nothing to do, so its arrival starts no turn. */
+        idle: Schema.optionalKey(Schema.Literal(true)),
+      }),
+    ),
   }),
   Schema.Struct({
     state: Schema.Literal("departed"),
@@ -242,6 +283,7 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
     environmentId: EnvironmentId,
     label: Schema.String,
     threadId: ThreadId,
+    renamedBranches: OrchestrationV2MovedFrom.fields.renamedBranches,
   }),
   Schema.Struct({
     state: Schema.Literal("failed"),
@@ -635,6 +677,8 @@ export const ThreadCaptain = Schema.Struct({
   promotedAt: IsoDateTime,
   /** Where its work stands, in its own words, for its card in the thread lists. */
   status: Schema.optional(TrimmedNonEmptyString),
+  /** It is the main thread of a project, which keeps its tools and replies as any thread does. */
+  project: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ThreadCaptain = typeof ThreadCaptain.Type;
 
@@ -683,6 +727,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   movedFrom: Schema.optional(OrchestrationV2MovedFrom),
+  /** How the move that brought this main thread and its project here goes. Not on shells. */
+  projectMove: Schema.optional(ProjectMoveRecord),
   /** Local branches from a previous move. The original child threads stay on the source. */
   movedSubagentBranches: Schema.optional(Schema.Array(GitRefName)),
   lineage: OrchestrationV2AppThreadLineage,
@@ -2371,6 +2417,8 @@ const OrchestrationV2HandoffRequestFields = {
    * status value would be rejected by clients that predate it.
    */
   failure: Schema.optional(Schema.String),
+  /** Set on a project's main thread: the project moves, or some of its threads. */
+  move: Schema.optional(ProjectMoveRequest),
 } as const;
 
 /**
@@ -2987,7 +3035,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunStopRequested: Schema.optional(Schema.Boolean),
   /** The latest run answers a background-work progress wake, like a Monitor line, not a terminal one. Absent from older servers. */
   latestRunBackgroundWake: Schema.optional(Schema.Boolean),
-  /** The latest run is a completed scheduled task run with no reply. Absent from older servers. */
+  /** The latest run is a scheduled one, or a project home's turn about another thread, that completed with no reply. Absent from older servers. */
   latestRunQuiet: Schema.optional(Schema.Boolean),
   /** The latest run ended on tool calls the provider blocked itself. Absent from older servers. */
   latestRunPermissionDenied: Schema.optional(Schema.Boolean),
@@ -4795,6 +4843,30 @@ const OrchestrationV2InternalCommand = Schema.Union([
     handoffStatus: OrchestrationV2HandoffRequestStatus,
     acceptedEnvironmentId: Schema.optional(EnvironmentId),
     acceptedLabel: Schema.optional(Schema.String),
+    move: Schema.optional(ProjectMoveRequest),
+  }),
+  /**
+   * What makes a project's main thread a captain: the role, where its work stands, and each reply
+   * once more as a sent message, which is all that official apps show of what it says.
+   */
+  Schema.Struct({
+    type: Schema.Literal("project-home.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    isHome: Schema.optional(Schema.Boolean),
+    status: Schema.optional(TrimmedNonEmptyString),
+    reply: Schema.optional(Schema.Struct({ runId: RunId, text: Schema.String })),
+  }),
+  /**
+   * Shows how a project's move goes: on the card that asked for it (`turnItemId`), or on the main
+   * thread it brought here.
+   */
+  Schema.Struct({
+    type: Schema.Literal("project-move.progress"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    turnItemId: Schema.optional(TurnItemId),
+    progress: ProjectMoveRecord,
   }),
   /**
    * Records or updates a link an agent asked the user to make. Internal so no

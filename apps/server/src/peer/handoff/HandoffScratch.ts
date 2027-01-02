@@ -27,6 +27,7 @@ const invalidName = (name: string) =>
   name.toLowerCase() === ".git" ||
   name.includes("\\") ||
   name.includes(":");
+export { invalidName, MAX_ENTRIES };
 
 const unsupported = new ThreadHandoffError({
   reason: "refused",

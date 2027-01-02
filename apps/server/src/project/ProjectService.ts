@@ -4,6 +4,7 @@ import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import {
   PROJECT_TRACKED_FOLDERS_MAX,
   type Project,
+  type ProjectCopy,
   type ProjectCreatePayload,
   type ProjectTrackedFolder,
   type ProjectUpdatePayload,
@@ -58,6 +59,7 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 export interface ProjectCreateInput extends ProjectCreatePayload {
   readonly commandId: CommandId;
   readonly projectId: ProjectId;
+  readonly copies?: ReadonlyArray<ProjectCopy> | undefined;
 }
 
 export interface ProjectUpdateInput extends ProjectUpdatePayload {
@@ -69,6 +71,10 @@ export interface ProjectUpdateInput extends ProjectUpdatePayload {
   /** Added to, and removed by path from, the list the project has when the update commits. */
   readonly trackFolders?: ReadonlyArray<ProjectTrackedFolder> | undefined;
   readonly untrackFolders?: ReadonlyArray<string> | undefined;
+  /** The copies on other machines, from those the project has when the update commits. Moves only. */
+  readonly copies?:
+    | ((current: ReadonlyArray<ProjectCopy>) => ReadonlyArray<ProjectCopy>)
+    | undefined;
 }
 
 export interface ProjectBootstrapInput extends ProjectCreateInput {}
@@ -249,6 +255,9 @@ export const make = Effect.gen(function* () {
     projectIcon: row.projectIcon,
     scripts: row.scripts,
     trackedFolders: row.trackedFolders,
+    ...(row.instructions === "" ? {} : { instructions: row.instructions }),
+    ...(row.homeThreadId === null ? {} : { homeThreadId: row.homeThreadId }),
+    ...(row.copies.length === 0 ? {} : { copies: row.copies }),
     pinnedAt: row.pinnedAt,
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,
@@ -675,6 +684,8 @@ export const make = Effect.gen(function* () {
             : { defaultModelSelection: input.defaultModelSelection }),
           ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
           trackedFolders,
+          ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
+          ...(input.copies === undefined ? {} : { copies: input.copies }),
         },
         undefined,
         saveProjectSettings(input.projectId, {
@@ -757,6 +768,24 @@ export const make = Effect.gen(function* () {
           yield* moveThreadFolders(input.projectId, previousRoot, workspaceRoot);
         }
       }
+      if (input.homeThreadId != null) {
+        const home = yield* threadProjections.getThreadShell(input.homeThreadId).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectOperationError({
+                operation: "dispatch-project-command",
+                projectId: input.projectId,
+                cause,
+              }),
+          ),
+        );
+        if (home === null || home.deletedAt !== null || home.projectId !== input.projectId) {
+          return yield* new ProjectInvalidError({
+            projectId: input.projectId,
+            detail: "A project's home has to be one of its own threads.",
+          });
+        }
+      }
       const command = {
         type: "project.meta.update",
         commandId: input.commandId,
@@ -773,6 +802,8 @@ export const make = Effect.gen(function* () {
           ? {}
           : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
         ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
+        ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
+        ...(input.homeThreadId === undefined ? {} : { homeThreadId: input.homeThreadId }),
         ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
         ...(input.archived === undefined ? {} : { archived: input.archived }),
       } as const;
@@ -782,6 +813,21 @@ export const make = Effect.gen(function* () {
         command,
         Effect.fnUntraced(function* (current) {
           if (current === undefined || current.deletedAt !== null) return command;
+          // One main thread, whichever machine it is on.
+          const copies = input.copies?.(current.copies) ?? current.copies;
+          const homeThreadId =
+            input.homeThreadId === undefined ? current.homeThreadId : input.homeThreadId;
+          const elsewhere = copies.find((copy) => copy.homeThreadId !== null);
+          if (homeThreadId !== null && elsewhere !== undefined) {
+            return yield* new ProjectInvalidError({
+              projectId: input.projectId,
+              detail: `This project's main thread is on ${elsewhere.label}.`,
+            });
+          }
+          const updated = {
+            ...command,
+            ...(input.copies === undefined ? {} : { copies }),
+          };
           if (input.expectedMissingWorkspaceRoot !== undefined) {
             const root = yield* fileSystem.stat(current.workspaceRoot).pipe(
               Effect.map((stat) => (stat.type === "Directory" ? "present" : "missing")),
@@ -819,7 +865,7 @@ export const make = Effect.gen(function* () {
             tracking.length === 0 &&
             root === current.workspaceRoot
           )
-            return command;
+            return updated;
           const listed: ReadonlyArray<ProjectTrackedFolder> =
             input.trackedFolders ?? current.trackedFolders;
           const kept = listed.filter(
@@ -838,7 +884,7 @@ export const make = Effect.gen(function* () {
             ],
             current.trackedFolders,
           );
-          return { ...command, trackedFolders };
+          return { ...updated, trackedFolders };
         }),
         saveProjectSettings(input.projectId, input),
       );

@@ -47,6 +47,7 @@ import { useDebouncedValue } from "../state/queries";
 import { useEnvironmentQuery } from "../state/query";
 import { getEnvironmentBrowsePlatform } from "./CommandPalette.logic";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
+import { AddProjectCopyDialog } from "./projectHome/AddProjectCopyDialog";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import {
@@ -99,7 +100,19 @@ function close() {
 export function AddProjectToMachineDialogHost() {
   const request = useRequest((state) => state.request);
   const session = useRequest((state) => state.session);
-  return request ? <AddProjectToMachineDialog key={session} request={request} /> : null;
+  const project = useProject(request?.projectRef ?? null);
+  if (request === null) return null;
+  return project?.homeThreadId != null ? (
+    <AddProjectCopyDialog
+      key={session}
+      project={project}
+      threadId={project.homeThreadId}
+      targetEnvironmentId={request.targetEnvironmentId}
+      onClose={close}
+    />
+  ) : (
+    <AddProjectToMachineDialog key={session} request={request} />
+  );
 }
 
 function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRequest }) {

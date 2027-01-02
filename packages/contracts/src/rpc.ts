@@ -59,6 +59,7 @@ import {
   EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
+  NonBlankString,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -349,6 +350,7 @@ import {
   ProjectWriteFileInput,
   ProjectWriteFileResult,
 } from "./project.ts";
+import { PROJECT_HUB_WS_METHODS, ProjectHubRpcGroup } from "./projectHubRpc.ts";
 import {
   TerminalAttachInput,
   TerminalObserveInput,
@@ -549,6 +551,7 @@ import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
+  ...PROJECT_HUB_WS_METHODS,
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -1926,7 +1929,12 @@ const WsThreadsMoveWorkspaceRpc = Rpc.make(WS_METHODS.threadsMoveWorkspace, {
     threadId: ThreadId,
     target: ThreadWorkspaceDestination,
   }),
-  success: Schema.Struct({ projectId: ProjectId, cwd: TrimmedNonEmptyString }),
+  success: Schema.Struct({
+    projectId: ProjectId,
+    cwd: TrimmedNonEmptyString,
+    /** Repositories the destination gained with the thread, so undoing the move can take them out. */
+    addedFolders: Schema.optional(Schema.Array(NonBlankString)),
+  }),
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
 });
 
@@ -3110,4 +3118,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
-).middleware(RpcScopeAuthorization);
+)
+  .merge(ProjectHubRpcGroup)
+  .middleware(RpcScopeAuthorization);

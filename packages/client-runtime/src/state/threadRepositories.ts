@@ -3,6 +3,7 @@ import type { M } from "gt-i18n";
 import type { CheckpointScopeId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadTurnRepositoryDiff } from "@t3tools/contracts/checkpointDiff";
 import type { VcsStatusResult } from "@t3tools/contracts/git";
+import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import {
   repositoryRewindCheckpoint,
   type OrchestrationV2Checkpoint,
@@ -404,10 +405,11 @@ export interface ThreadRepositorySection {
   /** The folder Git commands run in. */
   readonly cwd: string;
   /**
-   * Pinned sections can be removed; changed ones stay for as long as the thread has them. A
-   * `worktree` section is the thread's own worktree of that repository.
+   * Pinned sections can be removed; changed ones stay for as long as the thread has them, and
+   * added ones for as long as the project does. A `worktree` section is the thread's own worktree
+   * of that repository.
    */
-  readonly origin: "pinned" | "changed" | "worktree";
+  readonly origin: "pinned" | "changed" | "added" | "worktree";
 }
 
 export interface ThreadRepositorySections {
@@ -605,15 +607,14 @@ function taskFolderSections(
 }
 
 /**
- * The repository sections of a thread: pinned ones in the order they were pinned, then the ones
- * the thread changed. `threadCwd` is the thread's own folder, which has its own Git controls.
- *
- * A thread with a `taskFolder` lists that folder's repositories instead, changed or not, and
- * never a pin or a changed repository outside it: those would be someone else's checkout.
+ * A thread's repository sections: pinned ones, then changed ones, then the rest added to its
+ * project. One with a `taskFolder` lists only that folder's, as any other is someone else's checkout.
  */
 export function threadRepositorySections(input: {
   readonly changed: ReadonlyArray<ThreadRepositoryScope>;
   readonly pinned: ReadonlyArray<PinnedThreadRepository>;
+  /** Folders someone added to the project, listed also before the thread changes them. */
+  readonly added?: ReadonlyArray<Pick<ProjectTrackedFolder, "path" | "name">> | undefined;
   readonly threadCwd: string | null;
   readonly showAll: boolean;
   readonly taskFolder?: Pick<TaskFolder, "repositories" | "root"> | null | undefined;
@@ -638,6 +639,9 @@ export function threadRepositorySections(input: {
     }
     for (const scope of input.changed) {
       add({ key: scope.repositoryPath, name: scope.name, cwd: scope.cwd, origin: "changed" });
+    }
+    for (const folder of input.reachesTracked === false ? [] : (input.added ?? [])) {
+      add({ key: folder.path, name: folder.name, cwd: folder.path, origin: "added" });
     }
   }
   if (sections.length === 0) return NO_SECTIONS;

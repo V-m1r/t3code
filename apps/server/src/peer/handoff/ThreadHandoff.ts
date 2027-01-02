@@ -49,6 +49,7 @@ import * as Tool from "effect/ai/Tool";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import { ordinaryCaptain } from "@t3tools/shared/projectHome";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import { trimToCodeUnits } from "@t3tools/shared/String";
@@ -65,6 +66,7 @@ import { type ProjectListRow, ProjectToolkit } from "../../mcp/toolkits/project/
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import { importableContext } from "../../orchestration-v2/importedHistory.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { renamedBranchesOf } from "../../orchestration-v2/projectThreadImport.ts";
 import { importedThreadId } from "../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -80,6 +82,7 @@ import { fromLinkError, isPeerTransportFailure } from "../PeerMcpClient.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import { UPLOAD_OWNER_REFUSAL } from "./HandoffImport.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
+import * as ProjectThreadHandoff from "./projectThreadHandoff.ts";
 
 /** The thread there moved on, or already took this result with an earlier wording. */
 const SEND_IS_OVER = /: This thread moved to |was already used for a different message/;
@@ -145,9 +148,14 @@ export class ThreadHandoff extends Context.Service<
         readonly environmentId?: EnvironmentId | undefined;
         readonly projectId?: ProjectId | undefined;
         readonly continuationPrompt?: string | undefined;
+        readonly threadIds?: ProjectThreadHandoff.ThreadsToMove["threadIds"];
+        readonly stay?: ProjectThreadHandoff.ThreadsToMove["stay"];
       },
     ) => Effect.Effect<
-      { readonly environmentId?: EnvironmentId; readonly label?: string },
+      {
+        readonly environmentId?: EnvironmentId;
+        readonly label?: string;
+      } & ProjectThreadHandoff.ProposedMove,
       ThreadHandoffError
     >;
     /**
@@ -176,6 +184,8 @@ export class ThreadHandoff extends Context.Service<
      * cannot tell that a person accepted the move there.
      */
     readonly adopt: (threadId: ThreadId) => Effect.Effect<void, ThreadHandoffError>;
+    readonly send: ProjectThreadHandoff.ProjectThreadHandoffs["send"];
+    readonly projectWork: ProjectThreadHandoff.ProjectThreadHandoffs["projectWork"];
     /** Runs moves whose turn ended, and settles any a restart cut short. */
     readonly start_: () => Effect.Effect<void, never, Scope.Scope>;
     /** Settles one thread's move now: what the follower does when its turn ends. */
@@ -484,6 +494,8 @@ const make = Effect.gen(function* () {
     )
       return undefined;
     if (requested !== undefined) return requested;
+    const copy = yield* inProject.copyThere(thread.projectId, environmentId);
+    if (copy !== undefined) return copy;
     const match = yield* inspectRemoteProject(scope, environmentId, thread.projectId);
     if (match.projectId !== null) return match.projectId;
     return yield* new ThreadHandoffError({ reason: "project_required", message: match.reason });
@@ -697,7 +709,7 @@ const make = Effect.gen(function* () {
     destination: MoveDestination,
     reports: ReadonlyArray<string>,
   ) =>
-    shownMessages(thread, destination).pipe(
+    shownMessages({ ...thread, captain: ordinaryCaptain(thread) }, destination).pipe(
       Effect.zipWith(DateTime.now, (items, now) => (withContext: boolean) => {
         const chunks: Array<OrchestratorMcpImportedMessage> = reports.map((text) => ({
           role: "assistant",
@@ -838,6 +850,7 @@ const make = Effect.gen(function* () {
   // Subagent snapshot commits belong to a particular upload. Repacking can change their ids.
   interface Recovery {
     readonly handoffId: string;
+    joined?: ProjectThreadHandoff.JoinedUpload;
     upload?: {
       readonly bundle: NonNullable<Departing["sentBundle"]>;
       readonly extras: ReadonlyArray<HandoffGit.HandoffExtra>;
@@ -874,11 +887,13 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       );
       const cwd = thread.worktreePath ?? project?.workspaceRoot;
+      const joined = yield* inProject.joinedMove(thread, handoff, projectId);
+      const withoutBundle = projectId === undefined || joined !== undefined;
       // The other repositories the thread works in: its task folder's worktrees, or the
       // project's folders when it runs in the project folder itself. A retry confirming an
       // import skips them: the attempt that sent it already found them clean.
       const taskFolder =
-        projectId === undefined || thread.worktreePath === null || handoff.confirmingImport === true
+        withoutBundle || thread.worktreePath === null || handoff.confirmingImport === true
           ? null
           : yield* taskFolders
               .find(thread.worktreePath)
@@ -888,7 +903,7 @@ const make = Effect.gen(function* () {
                 ),
               );
       const trackedFolders =
-        projectId === undefined || handoff.confirmingImport === true
+        withoutBundle || handoff.confirmingImport === true
           ? []
           : taskFolder !== null
             ? taskFolder.repositories.map(({ worktreePath, name }) => ({
@@ -977,8 +992,13 @@ const make = Effect.gen(function* () {
           message: "The checkout for this move is unavailable.",
         });
       }
+      const joinedUpload = yield* inProject.uploadWork(
+        joined,
+        { scope, thread, handoff, subagents, tempDir, recovery, replaces: replaceBundle },
+        () => (uncertain ||= replaceBundle),
+      );
       const packed =
-        projectId === undefined || cwd === undefined || saved || recovery.upload
+        withoutBundle || cwd === undefined || saved || recovery.upload
           ? undefined
           : yield* git
               .pack({
@@ -1017,8 +1037,8 @@ const make = Effect.gen(function* () {
       const bundle =
         recovery.upload?.bundle ??
         (confirmOnly ? { ...saved, attachmentId: "confirm-only" } : saved);
-      const extras = recovery.upload?.extras ?? [];
-      const subagentBranches = extras.flatMap(({ branch, commit }) =>
+      const extras = joinedUpload?.extras ?? recovery.upload?.extras ?? [];
+      const subagentBranches = (joined ? [] : extras).flatMap(({ branch, commit }) =>
         commit === null ? [] : [{ branch, commit }],
       );
       const continuation =
@@ -1028,7 +1048,7 @@ const make = Effect.gen(function* () {
           : DEFAULT_CONTINUATION);
       const lfsNotice = saved
         ? ` If the moved checkout or its subagent branches contain Git LFS pointers, follow this guidance. ${LFS_DOWNLOAD_GUIDANCE}`
-        : recovery.upload?.lfs
+        : recovery.upload?.lfs || joinedUpload?.lfs
           ? ` Git LFS files in this checkout arrived as pointers. ${LFS_DOWNLOAD_GUIDANCE}`
           : extras.some((extra) => extra.commit !== null && extra.lfs)
             ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
@@ -1055,8 +1075,11 @@ const make = Effect.gen(function* () {
         continuationPrompt: promptWith(lfsNotice),
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
         ...(bundle === undefined ? {} : { bundle }),
+        ...(yield* inProject.importFields(threadId, handoff, joinedUpload)),
       };
+      const pullRequests = ProjectThreadHandoff.pullRequestsToMove(thread);
       const optional: Pick<OrchestratorMcpThreadImportInput, "group" | "pin" | "messageContext"> = {
+        ...pullRequests,
         ...(thread.group ? { group: thread.group } : {}),
         ...(thread.pinnedAt
           ? { pin: { pinnedAt: thread.pinnedAt, orderKey: thread.pinOrderKey ?? null } }
@@ -1077,6 +1100,7 @@ const make = Effect.gen(function* () {
           (error) =>
             (refusesArgument(error, "group") ||
               refusesArgument(error, "pin") ||
+              refusesArgument(error, "pullRequests") ||
               refusesArgument(error, "messageContext")) &&
             !refusesArgument(error, "subagentBranches"),
           (error) => {
@@ -1085,6 +1109,7 @@ const make = Effect.gen(function* () {
               ...importArgs,
               ...(group && !refusesArgument(error, "group") ? { group } : {}),
               ...(pin && !refusesArgument(error, "pin") ? { pin } : {}),
+              ...(refusesArgument(error, "pullRequests") ? {} : pullRequests),
               ...(refusesArgument(error, "messageContext")
                 ? {
                     messages: messagesToMove(false),
@@ -1153,6 +1178,7 @@ const make = Effect.gen(function* () {
             confirmingImport: true,
             ...(bundle === undefined ? {} : { sentBundle: bundle }),
             ...(scratch === undefined ? {} : { sentScratch: scratch }),
+            ...ProjectThreadHandoff.sentWork(joinedUpload),
           },
           "confirming-import",
         ).pipe(
@@ -1206,7 +1232,7 @@ const make = Effect.gen(function* () {
       }
       if (reply._tag === "Success") return reply.success;
       if (
-        bundle !== undefined &&
+        (bundle !== undefined || joined !== undefined) &&
         (reply.failure.code === "thread_not_found" || reply.failure.code === "invalid_request") &&
         (confirmOnly
           ? reply.failure.message ===
@@ -1215,6 +1241,7 @@ const make = Effect.gen(function* () {
             reply.failure.message === "The upload was not found. Upload it again.")
       ) {
         delete recovery.upload;
+        delete recovery.joined;
         // Only a confirmed miss lets a missing checkout end the move. A second
         // lost upload stays scheduled until the next sweep.
         uncertain =
@@ -1235,6 +1262,9 @@ const make = Effect.gen(function* () {
     }
     if (result._tag === "Failure") {
       if (uncertain) return yield* result.failure;
+      // A server that stops takes git down first, and this is then no failure: the interrupt
+      // arrives now, and the next start packs again.
+      yield* Effect.sleep("300 millis");
       yield* failMove(
         threadId,
         "departing",
@@ -1256,6 +1286,7 @@ const make = Effect.gen(function* () {
       environmentId: handoff.environmentId,
       label: handoff.label,
       threadId: result.success.threadId,
+      ...renamedBranchesOf(result.success),
     };
     yield* setHandoff(threadId, "departing", departed, "departed");
     stopRecovering();
@@ -1414,8 +1445,9 @@ const make = Effect.gen(function* () {
           Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot),
           Effect.orElseSucceed(() => undefined),
         ));
+      const joined = yield* inProject.joinedProject(records.thread.projectId);
       // The move would refuse it once accepted, so no destination is offered.
-      const notGit = cwd !== undefined && !(yield* git.canPack(cwd));
+      const notGit = joined === undefined && cwd !== undefined && !(yield* git.canPack(cwd));
       const scratch =
         notGit &&
         records.thread.worktreePath !== null &&
@@ -1438,6 +1470,9 @@ const make = Effect.gen(function* () {
               };
             }
             if (scratch) return { ...destination, projectId: null, reason: null };
+            if (joined !== undefined) {
+              return ProjectThreadHandoff.joinedDestination(joined, threadId, destination);
+            }
             if (notGit) {
               return {
                 ...destination,
@@ -1488,7 +1523,7 @@ const make = Effect.gen(function* () {
     card: Pick<
       RequestCard,
       "id" | "threadId" | "runId" | "nodeId" | "environmentId" | "label" | "projectId"
-    > & { readonly continuationPrompt?: string | undefined },
+    > & { readonly continuationPrompt?: string | undefined } & ProjectThreadHandoff.RequestedMove,
     handoffStatus: RequestCard["handoffStatus"],
   ) =>
     threads
@@ -1505,6 +1540,7 @@ const make = Effect.gen(function* () {
         ...(card.continuationPrompt === undefined
           ? {}
           : { continuationPrompt: card.continuationPrompt }),
+        ...(card.move === undefined ? {} : { move: card.move }),
         handoffStatus,
       })
       .pipe(
@@ -1596,6 +1632,7 @@ const make = Effect.gen(function* () {
               ...(suggested === undefined ? {} : { label: suggested.label }),
               ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
             };
+      const move = yield* inProject.requestedMove(thread, input);
       yield* closeOpenRequests(threadId);
       yield* recordRequest(
         {
@@ -1607,10 +1644,11 @@ const make = Effect.gen(function* () {
           nodeId: run.rootNodeId,
           ...suggestion,
           continuationPrompt: input.continuationPrompt,
+          move,
         },
         "pending",
       );
-      return suggestion;
+      return { ...suggestion, movesProject: move !== undefined };
     },
   );
 
@@ -1642,6 +1680,7 @@ const make = Effect.gen(function* () {
           message: `This thread's move is already ${current}.`,
         });
       }
+      yield* inProject.refuseMainThread(thread);
       const request =
         input.turnItemId === undefined
           ? undefined
@@ -1895,7 +1934,19 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return ThreadHandoff.of({ options, propose, start, cancel, adopt, start_, settle });
+  // Annotated: it takes functions that use it in turn, which inference cannot follow.
+  const inProject: ProjectThreadHandoff.ProjectHandoffHooks =
+    yield* ProjectThreadHandoff.makeProjectHandoffHooks({
+      closeOpenRequests,
+      depart,
+      movedBranch,
+      setHandoff,
+      stillFenced,
+      subagentsStillWork,
+      upload,
+    });
+  const { service } = inProject;
+  return ThreadHandoff.of({ options, propose, start, cancel, adopt, start_, settle, ...service });
 });
 
 export const layer = Layer.effect(ThreadHandoff, make);

@@ -55,6 +55,8 @@ export class ProjectCloneTracker extends Context.Service<
 >()("t3/project/ProjectCloneTracker") {}
 
 export interface ProjectCloneHooks {
+  /** For a clone that a larger project shows, so clients leave out its own notice. */
+  readonly quiet?: true;
   /** Fails with `ProjectConflictError` when another project already owns the destination. */
   readonly createProject: (input: {
     readonly projectId: ProjectId;
@@ -308,6 +310,7 @@ export const make = Effect.gen(function* () {
         startedAt,
         endedAt: null,
         sequence: ++sequence,
+        ...(hooks.quiet === undefined ? {} : { quiet: hooks.quiet }),
       };
       const claim = yield* Ref.modify(clones, (current) => {
         const overlapping = Array.from(current.values()).filter(

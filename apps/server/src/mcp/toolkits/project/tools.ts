@@ -29,6 +29,12 @@ import {
   ProjectCreatePayload,
   ProjectUpdatePayload,
 } from "@t3tools/contracts/project";
+import {
+  ProjectDestination,
+  ProjectDestinationInput,
+  ProjectReportInput,
+  ProjectReportResult,
+} from "@t3tools/contracts/projectMove";
 import { RepositoryIdentity } from "@t3tools/contracts/environment";
 import { RuntimeMode, ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import {
@@ -53,6 +59,8 @@ import * as Toolkit from "effect/ai/Toolkit";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as ProjectCopies from "../../../project/ProjectCopies.ts";
+import * as ProjectSetupScriptRunner from "../../../project/ProjectSetupScriptRunner.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as SourceControlRepositoryService from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
@@ -186,7 +194,11 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
     branch: Schema.optional(GitRefName),
     startFromOrigin: Schema.optional(Schema.Boolean),
     repositories: Schema.optional(
-      Schema.Array(Schema.Struct({ path: NonBlankString }))
+      Schema.Array(
+        Schema.Struct({
+          path: NonBlankString.annotate({ description: "Its name, such as web, or full path." }),
+        }),
+      )
         .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
         .annotate({
           description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
@@ -290,6 +302,8 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
     ThreadImportService.ThreadImportService,
     ProviderRegistry.ProviderRegistry,
     HandoffImport.HandoffImport,
+    ProjectCopies.ProjectCopies,
+    ProjectSetupScriptRunner.ProjectSetupScriptRunner,
     ManagedProjectFolders.ManagedProjectFolders,
     GitVcsDriver.GitVcsDriver,
     FileSystem.FileSystem,
@@ -300,9 +314,41 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
   // A linked environment's handoff calls this; nothing else is offered it.
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
+const ProjectReceiveTool = Tool.make("t3_project_receive", {
+  ...shared,
+  description:
+    "What this machine has for a project of a linked one: its copy, repositories, agents and free space. `prepare: true` makes the copy and starts the clones it lacks; ask again until none is cloning.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    ...ProjectDestinationInput.fields,
+  }),
+  success: ProjectDestination,
+  dependencies: [...shared.dependencies, ProjectCopies.ProjectCopies],
+})
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
+const ProjectReportTool = Tool.make("t3_project_report", {
+  ...shared,
+  description:
+    "News for a project's main thread here from the machine that has a copy of the project. A repeat with the same key tells nothing twice.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    ...ProjectReportInput.fields,
+  }),
+  success: ProjectReportResult,
+  dependencies: shared.dependencies,
+})
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
   ThreadImportTool,
+  ProjectReceiveTool,
+  ProjectReportTool,
   ProjectListTool,
   ProjectReadTool,
   ProjectCreateTool,

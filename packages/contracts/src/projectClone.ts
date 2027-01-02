@@ -37,6 +37,8 @@ export const ProjectCloneSnapshot = Schema.Struct({
   startedAt: IsoDateTime,
   endedAt: Schema.NullOr(IsoDateTime),
   sequence: NonNegativeInt,
+  /** Started for a larger project, which shows it: one toast fewer. */
+  quiet: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ProjectCloneSnapshot = typeof ProjectCloneSnapshot.Type;
 

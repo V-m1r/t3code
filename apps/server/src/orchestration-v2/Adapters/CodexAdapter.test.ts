@@ -332,6 +332,33 @@ describe("CodexAdapter runtime policy", () => {
     }),
   );
 
+  it.effect("asks about each edit of a project's main thread, and grants it no repository", () =>
+    Effect.gen(function* () {
+      const build = (runtimeMode: "auto-accept-edits" | "full-access") =>
+        CodexAdapter.buildCodexTurnStartParams({
+          nativeThreadId: `native-home-${runtimeMode}`,
+          codexInput: [{ type: "text", text: "test" }],
+          runtimePolicy: {
+            runtimeMode,
+            interactionMode: "default",
+            cwd: "/work/acme",
+            workspace: {
+              folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
+              extraRoots: ["/work/api"],
+              project: { title: "Acme", instructions: "", isHome: true },
+            },
+          },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        });
+      const fullAccess = yield* build("full-access");
+      assert.equal(fullAccess.approvalPolicy, "untrusted");
+      assert.equal(fullAccess.sandboxPolicy?.type, "dangerFullAccess");
+      assert.deepEqual((yield* build("auto-accept-edits")).sandboxPolicy, {
+        type: "workspaceWrite",
+      });
+    }),
+  );
+
   it.effect("grants a multi-folder thread's other folders only to a writable sandbox", () =>
     Effect.gen(function* () {
       const workspace = {
@@ -2908,6 +2935,67 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       yield* Scope.close(sessionScope, Exit.void);
       yield* sessions.reportStartup(sibling.threadId, CODEX_DEFAULT_INSTANCE_ID, "docs", null);
       assert.deepEqual(yield* sessions.startupFailures, []);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("answers a main thread's edits itself: none in the project's repositories", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-home-" });
+      const [own, api] = [`${root}/acme`, `${root}/api`];
+      yield* fs.makeDirectory(own);
+      yield* fs.makeDirectory(`${api}/.git`, { recursive: true });
+      const decisions: Array<[string, unknown]> = [];
+      const { thread } = yield* openCodexHarness({
+        scenario: "codex-home-edits",
+        runtimePolicy: {
+          runtimeMode: "full-access",
+          cwd: own,
+          workspace: {
+            folders: [{ name: "api", path: api, isGitRepository: true }],
+            extraRoots: [api],
+            project: { title: "Acme", instructions: "", isHome: true },
+          },
+        },
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              const ask = Effect.fnUntraced(function* (
+                itemId: string,
+                path: string,
+                move_path: string | null = null,
+              ) {
+                yield* controller.emitItem({
+                  phase: "started",
+                  threadId,
+                  turnId,
+                  item: {
+                    type: "fileChange",
+                    id: itemId,
+                    status: "inProgress",
+                    changes: [{ path, diff: "", kind: { type: "update", move_path } }],
+                  },
+                });
+                const answer = yield* controller.sendServerRequest(
+                  "item/fileChange/requestApproval",
+                  { threadId, turnId, itemId, startedAtMs: 2 },
+                );
+                decisions.push([itemId, answer]);
+              });
+              yield* ask("repository", `${api}/index.ts`);
+              yield* ask("moved-in", `${own}/note.md`, `${api}/note.md`);
+              yield* ask("own-folder", `${own}/note.md`);
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      const turn = yield* thread.startTurn("Fix it yourself.");
+      yield* turn.awaitTerminal();
+      assert.deepEqual(decisions, [
+        ["repository", { decision: "decline" }],
+        ["moved-in", { decision: "decline" }],
+        ["own-folder", { decision: "accept" }],
+      ]);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

@@ -1,3 +1,4 @@
+import { isProjectReplyItem } from "@t3tools/shared/projectHome";
 import type { ThreadStructure, ThreadStructureRuntime } from "@t3tools/client-runtime/state/shell";
 import { mSource, msg, plural, part } from "gt-react";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
@@ -739,6 +740,8 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       continue;
     }
 
+    // For official apps. Here the reply itself is above it.
+    if (isProjectReplyItem(item)) continue;
     const sentMessage =
       item.type === "dynamic_tool" && item.status === "completed"
         ? sentMessageFromToolItem(item)

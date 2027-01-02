@@ -1,7 +1,7 @@
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { T, Var } from "gt-react";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
@@ -121,10 +121,15 @@ export function ThreadDetailsControl({
 export function ThreadDetailsMoreButton({
   expanded,
   remaining,
+  label,
+  detail,
   onToggle,
 }: {
   expanded: boolean;
   remaining: number;
+  /** Said in place of "Show 5 more", with room for a `detail` at the end of the line. */
+  label?: string;
+  detail?: ReactNode;
   onToggle: () => void;
 }) {
   const Icon = expanded ? ChevronUpIcon : ChevronDownIcon;
@@ -140,6 +145,11 @@ export function ThreadDetailsMoreButton({
       <Icon aria-hidden className="size-4 shrink-0" />
       {expanded ? (
         <T>Show less</T>
+      ) : label !== undefined ? (
+        <>
+          <span className="min-w-0 flex-1 truncate text-start">{label}</span>
+          {detail}
+        </>
       ) : (
         <T>
           Show <Var>{remaining}</Var> more

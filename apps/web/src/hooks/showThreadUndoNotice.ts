@@ -25,6 +25,7 @@ type UndoOptions = {
     | "Snoozed"
     | "Unpinned"
     | "Archived"
+    | "Moved"
     | "Discarded"
     | "MovedToCaptain"
     | "RemovedFromCaptain";
@@ -69,6 +70,14 @@ const SUMMARY = {
     )}`,
   Archived: ({ count }: { count: number }) =>
     msg`Archived ${plural(
+      { count },
+      {
+        one: part`${{ count }} thread`,
+        other: part`${{ count }} threads`,
+      },
+    )}`,
+  Moved: ({ count }: { count: number }) =>
+    msg`Moved ${plural(
       { count },
       {
         one: part`${{ count }} thread`,
@@ -128,6 +137,14 @@ const UNDONE = {
     )}`,
   Archived: ({ count }: { count: number }) =>
     msg`Undid archive of ${plural(
+      { count },
+      {
+        one: part`${{ count }} thread`,
+        other: part`${{ count }} threads`,
+      },
+    )}`,
+  Moved: ({ count }: { count: number }) =>
+    msg`Undid move of ${plural(
       { count },
       {
         one: part`${{ count }} thread`,

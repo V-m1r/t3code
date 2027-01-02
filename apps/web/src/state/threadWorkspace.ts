@@ -1,9 +1,15 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  type EnvironmentProject,
+  type EnvironmentThreadShell,
+  threadRuntimeIsActive,
+} from "@t3tools/client-runtime/state/models";
 import { threadCanChangeProject } from "@t3tools/client-runtime/state/peerLinks";
+import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadWorkspaceDestination } from "@t3tools/contracts/rpc";
+import { joinsRepositories } from "@t3tools/shared/projectHome";
 import * as Atom from "effect/reactivity/Atom";
 
 import {
@@ -13,6 +19,7 @@ import {
 } from "../commandPaletteStore";
 import { registerThreadOverlay } from "../components/chat/threadOverlayRetention";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readIsProjectHome, readProjects } from "./entities";
 import { projectEnvironment } from "./projects";
 import { serverEnvironment } from "./server";
 
@@ -78,6 +85,37 @@ export function closeThreadWorkspaceDialog(request: ThreadWorkspaceDialogRequest
   if (appAtomRegistry.get(threadWorkspaceDialogAtom) === request) {
     appAtomRegistry.set(threadWorkspaceDialogAtom, null);
   }
+}
+
+/** Why a thread cannot move right now: it works, or it waits for the user. Null when it can. */
+export function threadMoveBlocker(thread: EnvironmentThreadShell): "working" | "waiting" | null {
+  if (resolveThreadRequest(thread) !== null) return "waiting";
+  return threadRuntimeIsActive(thread.runtime) ? "working" : null;
+}
+
+/** The projects of several repositories on the thread's machine that it can join, by name. */
+export function readThreadMoveTargets(
+  thread: Pick<
+    EnvironmentThreadShell,
+    "environmentId" | "id" | "projectId" | "lineage" | "handoff"
+  >,
+): ReadonlyArray<EnvironmentProject> | null {
+  if (!canMoveThreadWorkspace(thread) || readIsProjectHome(thread)) return null;
+  const { environmentId, projectId } = thread;
+  // An older server would leave the thread's branch behind.
+  const keepsBranch =
+    appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
+      .projectHubs === true;
+  return readProjects()
+    .filter(
+      (project) =>
+        keepsBranch &&
+        project.environmentId === environmentId &&
+        project.id !== projectId &&
+        project.archivedAt == null &&
+        joinsRepositories(project),
+    )
+    .toSorted((left, right) => left.title.localeCompare(right.title));
 }
 
 /** The limits "Move to project" in the thread menu and a drop on a project folder share. */

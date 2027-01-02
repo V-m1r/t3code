@@ -25,8 +25,14 @@ import {
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
+  createEnvironmentRpcSubscriptionAtomFamily,
 } from "./runtime.ts";
-import { createProject, deleteProject, updateProject } from "../operations/commands.ts";
+import {
+  createProject,
+  createProjectHome,
+  deleteProject,
+  updateProject,
+} from "../operations/commands.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { createFileMetadataAtoms } from "./fileMetadata.ts";
 import { normalizeProjectPathForComparison, resolveWorkspaceFilePath } from "@t3tools/shared/path";
@@ -202,6 +208,12 @@ export function createProjectEnvironmentAtoms<R, E>(
       scheduler: projectScheduler,
       concurrency: projectConcurrency,
     }),
+    createHome: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:project:create-home",
+      execute: createProjectHome,
+      scheduler: projectScheduler,
+      concurrency: projectConcurrency,
+    }),
     delete: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:project:delete",
       execute: deleteProject,
@@ -243,6 +255,10 @@ export function createProjectEnvironmentAtoms<R, E>(
         requestGuarded(WS_METHODS.projectsCreateNew, { ...input, useProjectsFolder: true }),
       scheduler: projectScheduler,
       concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+    }),
+    activity: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:projects:activity",
+      tag: WS_METHODS.subscribeProjectActivity,
     }),
     moveThreadWorkspace: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:threads:move-workspace",

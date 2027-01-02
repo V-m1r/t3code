@@ -191,7 +191,19 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
   /** Server keeps `pinned` and `archived` from project.update. Older servers drop them. */
   projectOrganization: Schema.optionalKey(Schema.Boolean),
+  /** Server keeps `instructions` and `homeThreadId` from project.update. Others drop them silently. */
+  projectHomes: Schema.optionalKey(Schema.Boolean),
   threadWorkspaceMoves: Schema.optionalKey(Schema.Boolean),
+  /**
+   * A thread moved into a project of several repositories keeps its folder and branch, and
+   * `subscribeProjectActivity` says what its threads do. Older servers move it to the project's folder.
+   */
+  projectHubs: Schema.optionalKey(Schema.Boolean),
+  /**
+   * A project of several repositories can move here, or some of its threads, and it can have a
+   * copy on each machine. Machines without it are never offered for one.
+   */
+  projectMoves: Schema.optionalKey(Schema.Boolean),
   /** Server answers projects.listIgnoredFiles. */
   ignoredFileListing: Schema.optionalKey(Schema.Boolean),
   /** projects.listIgnoredFiles honors `query`. Older servers ignore it. */

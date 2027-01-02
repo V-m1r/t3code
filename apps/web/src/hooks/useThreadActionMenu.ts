@@ -70,6 +70,9 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { useUiStateStore } from "../uiStateStore";
 import { useCopyToClipboard } from "./useCopyToClipboard";
+import { isMoveMenuId } from "../components/projectHome/moveToProjectMenu";
+import { readProjectMenuState } from "../components/projectHome/projectThreadMenu";
+import { useMoveThreadToProject } from "./useMoveThreadToProject";
 import { type NewThreadHandler, useNewThreadHandler } from "./useHandleNewThread";
 import {
   canRemoveFromCaptain,
@@ -141,6 +144,7 @@ export function useThreadActionMenu(input: {
     turnThreadIntoProject,
   } = useThreadActions();
   const setThreadGroups = useSetThreadGroups();
+  const { runMenuChoice } = useMoveThreadToProject();
   const setThreadCaptain = useSetThreadCaptain();
   const moveToCaptain = useMoveToCaptain();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
@@ -233,6 +237,7 @@ export function useThreadActionMenu(input: {
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
         ...(shortcutLabel ? { shortcutLabel } : {}),
+        ...readProjectMenuState(thread, configLoaded),
       },
       m,
     );
@@ -276,6 +281,7 @@ export function useThreadActionMenu(input: {
         if (group) void setThreadGroups([{ thread, group }]);
         return;
       }
+      if (isMoveMenuId(action)) return runMenuChoice(action, thread);
       if (action.startsWith("captain:")) {
         const captain = captainOfMenu(action, readCaptainsFor([thread]));
         if (captain) void moveToCaptain([threadRef], { to: captainRefOf(captain) });

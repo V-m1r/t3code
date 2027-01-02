@@ -148,8 +148,11 @@ import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
+import { ThreadHandoffError } from "@t3tools/contracts/peerLink";
+import * as ProjectMove from "./peer/handoff/ProjectMove.ts";
 import * as CaptainClaims from "./peer/CaptainClaims.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
+import * as ProjectCopies from "./project/ProjectCopies.ts";
 
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -254,6 +257,8 @@ import {
   threadStreamEventItem,
 } from "./orchestration-v2/WireProjection.ts";
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
+import * as ProjectActivityService from "./orchestration-v2/ProjectActivityService.ts";
+import * as ProjectHomePhones from "./orchestration-v2/projectHomePhones.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
@@ -387,6 +392,9 @@ import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
+
+const copyFailure = (error: ProjectCopies.ProjectCopiesError) =>
+  new ThreadHandoffError({ reason: "failed", message: error.message, cause: error });
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
@@ -1862,7 +1870,9 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
   }) {
     const sql = yield* SqlClient.SqlClient;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-    const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const applicationEvents = yield* ProjectHomePhones.phoneEvents(
+      yield* OrchestrationEventStore.OrchestrationEventStore,
+    );
     const projects = yield* ProjectStore.ProjectStoreV2;
     const projectService = yield* ProjectService.ProjectService;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -2203,7 +2213,18 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         : stream;
     const deduped = (
       input.acceptShellDeltas === true ? guarded : skipUnchangedThreadShells(guarded)
-    ).pipe(dedupeShellEnrichment);
+    ).pipe(
+      dedupeShellEnrichment,
+      ProjectHomePhones.presentShellStream(
+        loadSnapshot().pipe(
+          Effect.map((loaded) => loaded.snapshot),
+          Effect.provideService(
+            ProjectEnrichmentService.ProjectEnrichmentService,
+            projectEnrichment,
+          ),
+        ),
+      ),
+    );
     return applyShellStreamWireOptions(deduped, {
       compactShell: input.compactShell === true,
       compactIds: input.compactIds === true,
@@ -3138,6 +3159,9 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
           { location: "active", familyOf: input.threadId },
           "Failed to load the thread family",
         ).pipe(
+          Effect.flatMap((family) =>
+            ProjectHomePhones.presentThreads(family).pipe(Effect.orElseSucceed(() => family)),
+          ),
           Effect.map((family) => ({
             ...family,
             ...(input.compactShell === true ? { compactShell: true as const } : {}),
@@ -3287,6 +3311,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
         | ServerConfig.ServerConfig
         | ServerSettings.ServerSettingsService
         | DocumentText.DocumentText
+        | SqlClient.SqlClient
       >();
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
@@ -3345,6 +3370,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                         },
                       )
                   ).pipe(
+                    ProjectHomePhones.assignProjectThread(command),
                     Effect.provide(intakeContext),
                     Effect.provideService(
                       CanRememberProjectApproval,
@@ -3470,7 +3496,9 @@ const layerWsRpc = (
     }),
     layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
     layerAuthAccessWsRpc(currentSession.sessionId),
-    layerOrchestrationReadWsRpc,
+    layerOrchestrationReadWsRpc.pipe(
+      Layer.provide(ProjectHomePhones.layerPhoneApp(currentSession.sessionId)),
+    ),
     layerOrchestrationDispatchWsRpc({
       currentSession,
       clientAnalyticsProps,
@@ -3495,6 +3523,7 @@ const layerWsRpc = (
         const projectService = yield* ProjectService.ProjectService;
         const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
         const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+        const projectActivity = yield* ProjectActivityService.ProjectActivityService;
         const threadSearch = yield* ThreadSearch.ThreadSearch;
 
         const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -3578,6 +3607,8 @@ const layerWsRpc = (
         const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
         const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
         const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
+        const projectMove = yield* ProjectMove.ProjectMove;
+        const projectCopies = yield* ProjectCopies.ProjectCopies;
         const captainClaims = yield* CaptainClaims.CaptainClaims;
         const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
@@ -4504,7 +4535,13 @@ const layerWsRpc = (
             ),
           [WS_METHODS.threadHandoffStart]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(threadHandoff.start(input)),
+              Effect.andThen(projectMove.acceptCard(input)),
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => threadHandoff.start(input),
+                  onSome: Effect.succeed,
+                }),
+              ),
             ),
           [WS_METHODS.threadHandoffAdopt]: ({ threadId }) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
@@ -4520,6 +4557,26 @@ const layerWsRpc = (
               Effect.andThen(threadHandoff.cancel(input)),
               Effect.as({}),
             ),
+          [WS_METHODS.projectMovePlan]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(projectMove.plan(input)),
+            ),
+          // A client connected here asks for a machine that has no link to this one yet.
+          [WS_METHODS.projectMoveDestination]: ({ prepare: _prepare, ...input }) =>
+            projectCopies.destination(input).pipe(Effect.mapError(copyFailure)),
+          [WS_METHODS.projectMovePrepare]: ({ repositories }) =>
+            projectCopies
+              .destination({ repositories, providerInstanceIds: [], prepare: true })
+              .pipe(Effect.mapError(copyFailure)),
+          [WS_METHODS.projectMoveStart]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(projectMove.start(input)),
+            ),
+          [WS_METHODS.projectMoveRetry]: (input) => projectMove.retry(input),
+          [WS_METHODS.projectMoveCancel]: (input) => projectMove.cancel(input),
+          [WS_METHODS.projectMoveAddCopy]: (input) => projectMove.addCopy(input),
+          [WS_METHODS.projectMoveReleaseHome]: ({ projectId }) =>
+            projectMove.releaseHome(projectId).pipe(Effect.as({})),
           [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
           [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
@@ -4765,6 +4822,8 @@ const layerWsRpc = (
           [WS_METHODS.projectCloneRetry]: (input) =>
             projectCloneTracker.retry(input.projectId).pipe(Effect.map((applied) => ({ applied }))),
           [WS_METHODS.subscribeProjectClones]: () => projectCloneTracker.stream,
+          [WS_METHODS.subscribeProjectActivity]: ({ projectId }) =>
+            projectActivity.stream(projectId),
           [WS_METHODS.sourceControlPublishRepository]: (input) =>
             sourceControlRepositories.publishRepository(input).pipe(
               // A failed push still leaves the new remote added.
@@ -5368,6 +5427,8 @@ export const layer = Layer.unwrap(
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
+    const projectMove = yield* ProjectMove.ProjectMove;
+    const projectCopies = yield* ProjectCopies.ProjectCopies;
     const captainClaims = yield* CaptainClaims.CaptainClaims;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
@@ -5419,7 +5480,13 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
-              Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
+                  Layer.succeed(ProjectMove.ProjectMove, projectMove),
+                  Layer.succeed(ProjectCopies.ProjectCopies, projectCopies),
+                ),
+              ),
               Layer.provide(Layer.succeed(CaptainClaims.CaptainClaims, captainClaims)),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(

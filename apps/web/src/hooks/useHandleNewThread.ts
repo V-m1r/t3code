@@ -49,7 +49,7 @@ import { peekT3ProjectFile, readT3ProjectFile } from "../lib/t3ProjectFileDefaul
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSummaries } from "../state/presentation";
 import { environmentServerConfigsAtom } from "../state/server";
-import { resolveThreadRouteTarget } from "../threadRoutes";
+import { buildThreadRouteParams, resolveThreadRouteTarget } from "../threadRoutes";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import { getClientSettings, useClientSettings } from "./useSettings";
 import { getLocalStorageItem, useLocalStorage } from "./useLocalStorage";
@@ -127,6 +127,8 @@ export function createNewThreadHandler(router: AnyRouter) {
       replace?: boolean;
       /** Keeps Auto routing from moving the draft off the machine `projectRef` names. */
       environmentSelection?: "manual";
+      /** The user starts it themselves in a project that is run from a main thread. */
+      besideHome?: boolean;
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
       /**
@@ -201,6 +203,29 @@ export function createNewThreadHandler(router: AnyRouter) {
         candidate.id === projectRef.projectId &&
         candidate.environmentId === projectRef.environmentId,
     );
+    const homeRef =
+      project?.homeThreadId == null
+        ? null
+        : scopeThreadRef(project.environmentId, project.homeThreadId);
+    // A project run from its home takes new requests there, and starts their threads itself.
+    if (
+      homeRef !== null &&
+      options?.besideHome !== true &&
+      options?.group === undefined &&
+      options?.branch == null &&
+      options?.worktreePath == null &&
+      readThreadShell(homeRef)?.archivedAt === null
+    ) {
+      if (options?.prompt !== undefined && !composerDraftHasUserContent(getComposerDraft(homeRef)))
+        setPrompt(homeRef, options.prompt);
+      return router
+        .navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(homeRef),
+          replace: options?.replace ?? false,
+        })
+        .then(() => null);
+    }
     const projectSettings = resolveProjectSettings(
       targetServerSettings,
       project?.id ?? null,

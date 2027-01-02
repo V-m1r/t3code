@@ -1,3 +1,4 @@
+import { ordinaryCaptain } from "@t3tools/shared/projectHome";
 import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
@@ -474,7 +475,7 @@ export function presentThreadShell(
       ? {}
       : { activeOrderAt: nullableIso(thread.activeOrderAt) }),
     ...(thread.group ? { group: thread.group } : {}),
-    ...(thread.captain ? { captain: thread.captain } : {}),
+    ...(ordinaryCaptain(thread) ? { captain: thread.captain } : {}),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),

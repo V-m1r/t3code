@@ -19,6 +19,7 @@ import * as Semaphore from "effect/Semaphore";
 import { branchNameFromHeadRef } from "../../vcs/gitRefs.ts";
 import { EXCLUDE_NUL_FILES, isNulFileFailure } from "../../vcs/gitNulFiles.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import * as ProjectHandoffGit from "./projectHandoffGit.ts";
 
 /** A bundle larger than one upload can carry is refused; push the branch first. */
 export const MAX_HANDOFF_BUNDLE_BYTES = 50 * 1024 * 1024;
@@ -169,6 +170,8 @@ export class HandoffGit extends Context.Service<
   {
     /** Whether `cwd` is a git checkout with a commit, which `pack` needs. */
     readonly canPack: (cwd: string) => Effect.Effect<boolean>;
+    readonly repositoryOf: ProjectHandoffGit.ProjectHandoffGit["repositoryOf"];
+    readonly work: ProjectHandoffGit.ProjectHandoffGit["work"];
     /**
      * Packages `cwd`'s branch and working tree into a bundle in `outDir`. Refuses when a
      * separate repository among `trackedFolders` has uncommitted changes the bundle leaves behind.
@@ -198,6 +201,7 @@ export class HandoffGit extends Context.Service<
       readonly submodules?: WorktreeSubmodules | null | undefined;
       /** True when the move arrived over a non-full-access peer link. */
       readonly fenced?: boolean | undefined;
+      readonly onBranchTaken?: ProjectHandoffGit.HandoffBranchRules | undefined;
       /** Commits the bundle also holds, each to become a new branch here. */
       readonly extras?:
         | ReadonlyArray<{ readonly branch: string; readonly commit: string }>
@@ -1506,6 +1510,18 @@ const make = Effect.gen(function* () {
   const canPack: HandoffGit["Service"]["canPack"] = (cwd) =>
     ok(cwd, ["rev-parse", "--verify", "HEAD"]).pipe(Effect.orElseSucceed(() => false));
 
+  const { repositoryOf, work, claimBranch } = ProjectHandoffGit.makeProjectHandoffGit({
+    canPack,
+    commonDirOf,
+    fileSystem,
+    git,
+    noHooksArgs: NO_HOOKS_ARGS,
+    ok,
+    out,
+    outPath,
+    streamNullRecords,
+  });
+
   const pack: HandoffGit["Service"]["pack"] = Effect.fn("HandoffGit.pack")(function* (input) {
     if (!(yield* canPack(input.cwd))) {
       return yield* new HandoffNotARepositoryError({ cwd: input.cwd });
@@ -2392,6 +2408,11 @@ const make = Effect.gen(function* () {
             ...(input.branch === null ? [] : [{ branch: input.branch, commit: input.tip }]),
           ];
           for (const { branch: name, commit } of branches) {
+            if (input.onBranchTaken !== undefined && name === input.branch) {
+              const arriving = { repoRoot, branch: name, commit, env: noHooksEnv, undo };
+              targetBranch = yield* claimBranch(input.handoffId, input.onBranchTaken, arriving);
+              continue;
+            }
             const ref = `refs/heads/${name}`;
             // A checkout can claim the branch without moving its tip. Check again on undo.
             const branchAvailable = Effect.gen(function* () {
@@ -2594,7 +2615,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return HandoffGit.of({ canPack, pack, apply });
+  return HandoffGit.of({ canPack, repositoryOf, work, pack, apply });
 });
 
 export const layer = Layer.effect(HandoffGit, make);

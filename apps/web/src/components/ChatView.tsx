@@ -460,6 +460,8 @@ import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { ProjectHomeEmpty } from "./projectHome/ProjectHomeEmpty";
+import { ProjectRequests, useProjectHomePlaceholder } from "./projectHome/ProjectRequests";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
@@ -1557,7 +1559,9 @@ export default function ChatView(props: ChatViewProps) {
     draftId !== null,
   );
   const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
-  const canAutoBalanceEnvironments = hasMultipleEnvironments && !activeProjectIsScratch;
+  // Threads of a project with a main thread start with it, unless the user says where.
+  const canAutoBalanceEnvironments =
+    hasMultipleEnvironments && !activeProjectIsScratch && activeProject?.copies === undefined;
   const activeEnvironmentOption =
     logicalProjectEnvironments.find(
       (environment) => environment.environmentId === activeThread?.environmentId,
@@ -3349,6 +3353,10 @@ export default function ChatView(props: ChatViewProps) {
     onOpenProviderSetup: (instanceId) =>
       void navigate({ to: "/settings/providers", search: { environmentId, instanceId } }),
   });
+  // The project this thread is the home of, if it is one.
+  const projectHome =
+    activeProject !== null && activeProject.homeThreadId === threadId ? activeProject : null;
+  const homePlaceholder = useProjectHomePlaceholder(projectHome, activeThreadRef);
   const composerBannerItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
@@ -4413,7 +4421,8 @@ export default function ChatView(props: ChatViewProps) {
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
               activeThreadLinkOrigin={
-                activeThreadShell?.linkOrigin == null
+                // A project's main thread belongs to its project, wherever it was before.
+                activeThreadShell?.linkOrigin == null || projectHome !== null
                   ? null
                   : (originEnvironmentLabel ?? activeThreadShell.linkOrigin.label)
               }
@@ -4489,6 +4498,12 @@ export default function ChatView(props: ChatViewProps) {
               <ThreadWorkspaceMutationIdProvider workspace={threadWorkspace}>
                 <ThreadTimeline
                   turnNavigationRef={turnNavigationRef}
+                  {...(projectHome === null
+                    ? {}
+                    : {
+                        isProjectHome: true,
+                        emptyPlaceholder: <ProjectHomeEmpty project={projectHome} />,
+                      })}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
                   respondingRequestIds={respondingRequestIds}
@@ -4672,6 +4687,18 @@ export default function ChatView(props: ChatViewProps) {
                         "in-data-[mobile-composer-route-transition=true]:[view-transition-name:t3-mobile-composer]",
                     )}
                   >
+                    {/* The main thread's own request comes first: one thing to answer at a time. */}
+                    {projectHome !== null &&
+                    activeThreadRef !== null &&
+                    activePendingApproval === null &&
+                    activePendingUserInput === null ? (
+                      <ProjectRequests
+                        threadRef={activeThreadRef}
+                        onOpenThread={openCaptainThreadStable}
+                        onAskCaptain={askAboutThreadStable}
+                        quietKeys={false}
+                      />
+                    ) : null}
                     {activeCaptain !== null && activeThreadRef !== null ? (
                       <CaptainRequests
                         threadRef={activeThreadRef}
@@ -4744,6 +4771,7 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 embedded={embedded}
+                                homePlaceholder={homePlaceholder}
                                 onPromptEdit={prepareWorktreeOnEdit}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}

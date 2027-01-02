@@ -102,6 +102,7 @@ import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingC
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import type { MessageResolver } from "../../i18n/messages";
 import { collectToolFilePaths } from "@t3tools/shared/toolActivity";
+import { sameThreadReport, type ThreadReport } from "./threadReports";
 import {
   dynamicToolTitle,
   formatReadToolLabel,
@@ -636,6 +637,8 @@ type MessagesTimelineRowContent =
       groupedEntries: WorkLogEntry[];
       isExpandedToolGroup: boolean;
       displayLabel?: string;
+      /** The notice is drawn as a card: a thread of this project ended. */
+      report?: ThreadReport;
     }
   | {
       kind: "work-live";
@@ -742,6 +745,8 @@ type MessagesTimelineRowContent =
       groupedWithPrevious?: boolean;
       /** Set when the steer above already shows this message's label. */
       continuesSteer?: boolean;
+      /** The ended thread this reply is about, on a project's main conversation. */
+      report?: ThreadReport;
     }
   | {
       kind: "assistant-meta";
@@ -3682,6 +3687,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.isExpandedToolGroup === bw.isExpandedToolGroup &&
         a.displayLabel === bw.displayLabel &&
+        sameThreadReport(a.report, bw.report) &&
         sameWorkEntries(a.groupedEntries, bw.groupedEntries)
       );
     }
@@ -3727,7 +3733,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.revertTurnCount === bm.revertTurnCount &&
         a.groupedWithNext === bm.groupedWithNext &&
         a.groupedWithPrevious === bm.groupedWithPrevious &&
-        a.continuesSteer === bm.continuesSteer
+        a.continuesSteer === bm.continuesSteer &&
+        sameThreadReport(a.report, bm.report)
       );
     }
   }

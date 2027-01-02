@@ -38,7 +38,7 @@ import {
   type SidebarProjectPickerEntry,
   type SidebarProjectSnapshot,
 } from "~/sidebarProjectGrouping";
-import { useProjects } from "~/state/entities";
+import { useJoinedProjectKeys, useProjects } from "~/state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { ProjectEnvironmentBadge, ProjectOfflineLabel } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -55,7 +55,7 @@ import {
 } from "../ui/combobox";
 import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { InlineButton } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
 import { TriageDraftHero } from "./TriageDraftHero";
@@ -97,6 +97,16 @@ export function DraftHeroHeadline({
     environments.find((entry) => entry.environmentId === activeProjectRef?.environmentId)
       ?.serverConfig?.settings.threadGroupsEnabled === true;
   const openAddProject = () => openCommandPalette({ open: "add-project", draftId });
+  const openJoinProjects = () =>
+    openCommandPalette({
+      open: "new-thread-in",
+      preset: {
+        ...(draftId === null ? {} : { draftId }),
+        ...(activeProjectRef === null || isScratchDraft
+          ? {}
+          : { tickedProjectRef: activeProjectRef }),
+      },
+    });
   const { scratchEnvironmentId, scratchWorkspaceRootFor, openScratchProject } = useScratchProject();
   const openProjectDraft = useNewThreadHandler();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -105,7 +115,16 @@ export function DraftHeroHeadline({
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
   const projectGroups = useSortedProjectGroups(environmentLabelById);
-  const pickableGroups = pickableProjectGroups(projectGroups);
+  // A project that joins repositories starts its threads from its own conversation.
+  const joinedProjectKeys = useJoinedProjectKeys();
+  const pickableGroups = pickableProjectGroups(projectGroups).filter((group) =>
+    group.memberProjects.some(
+      (project) =>
+        !joinedProjectKeys.has(`${project.environmentId}:${project.id}`) ||
+        (project.environmentId === activeProjectRef?.environmentId &&
+          project.id === activeProjectRef.projectId),
+    ),
+  );
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const environmentMachineById = new Map(
     environments.map(
@@ -199,6 +218,7 @@ export function DraftHeroHeadline({
       scratchWorkspaceRootFor={scratchWorkspaceRootFor}
       onSelectProject={selectProject}
       onOpenAddProject={openAddProject}
+      onJoinProjects={openJoinProjects}
     />
   ) : (
     <button
@@ -295,6 +315,7 @@ function DraftHeroProjectPicker({
   scratchWorkspaceRootFor,
   onSelectProject,
   onOpenAddProject,
+  onJoinProjects,
 }: {
   readonly pickableGroups: readonly SidebarProjectSnapshot[];
   readonly activeProjectRef: ScopedProjectRef | null;
@@ -308,6 +329,7 @@ function DraftHeroProjectPicker({
   readonly scratchWorkspaceRootFor: (environmentId: EnvironmentId) => string | null;
   readonly onSelectProject: (project: EnvironmentProject) => void;
   readonly onOpenAddProject: () => void;
+  readonly onJoinProjects: () => void;
 }) {
   const gt = useGT();
   const triggerLabel = isScratchDraft
@@ -518,6 +540,19 @@ function DraftHeroProjectPicker({
             );
           }}
         />
+        <div className="border-t border-border/60 p-1">
+          <Button
+            size="sm"
+            variant="ghost-muted"
+            className="w-full"
+            onClick={() => {
+              setPickerOpen(false);
+              onJoinProjects();
+            }}
+          >
+            <T>Join several in one project…</T>
+          </Button>
+        </div>
       </ComboboxPopup>
     </Combobox>
   );

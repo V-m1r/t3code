@@ -1,3 +1,4 @@
+import { withProjectRequests } from "./projectRequests";
 import {
   createCaptainRequestAtoms,
   createRunningCaptainAtom,
@@ -143,7 +144,10 @@ export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
 
 export const { captainRequestThreadsAtom, captainRequestsAtom, shownCaptainRequestAtom } =
   createCaptainRequestAtoms({
-    captainThreadInputsAtom: environmentThreadShells.captainThreadInputsAtom,
+    captainThreadInputsAtom: withProjectRequests({
+      captainThreadInputsAtom: environmentThreadShells.captainThreadInputsAtom,
+      threadShellsAtom: environmentThreadShells.visibleThreadShellsAtom,
+    }),
     threadShellAtom: environmentThreadShells.threadShellAtom,
     pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
     quietThreadAtom: environmentThreadDetails.quietThreadAtom,

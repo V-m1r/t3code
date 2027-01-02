@@ -25,6 +25,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
+import * as ProjectHandoffImport from "./projectHandoffImport.ts";
 
 export const UPLOAD_OWNER_REFUSAL = "Only the caller that prepared a pending upload can import it.";
 
@@ -54,6 +55,8 @@ export class HandoffImport extends Context.Service<
       readonly bundle: NonNullable<OrchestratorMcpThreadImportInput["bundle"]>;
       readonly subagentBranches?: OrchestratorMcpThreadImportInput["subagentBranches"];
     }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
+    readonly applyRepositories: ProjectHandoffImport.ProjectHandoffImport["applyRepositories"];
+    readonly applyProjectFiles: ProjectHandoffImport.ProjectHandoffImport["applyProjectFiles"];
   }
 >()("t3/peer/handoff/HandoffImport") {}
 
@@ -117,6 +120,8 @@ const make = Effect.gen(function* () {
       input.bundle !== undefined ||
       input.worktreePath !== undefined ||
       input.branch !== undefined ||
+      input.repositories !== undefined ||
+      input.home !== undefined ||
       input.subagentBranches !== undefined
     ) {
       return yield* new OrchestratorMcpFailure({
@@ -226,7 +231,8 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.tapError(() => cleanupPendingUpload));
   });
 
-  return HandoffImport.of({ applyBundle, destination });
+  const forProject = yield* ProjectHandoffImport.makeProjectHandoffImport({ pendingUpload });
+  return HandoffImport.of({ applyBundle, destination, ...forProject });
 });
 
 export const layer = Layer.effect(HandoffImport, make).pipe(

@@ -106,6 +106,22 @@ const make = Effect.gen(function* () {
     issuedAt: 0,
   };
 
+  /** A project has its threads on another machine in a copy of it there, not as a captain's own. */
+  const refuseForProject = (captainThreadId: ThreadId) =>
+    threads.getThreadShell(captainThreadId).pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.flatMap((captain) =>
+        captain?.captain?.project === true
+          ? Effect.fail(
+              moveError(
+                "refused",
+                `"${captain.title}" runs a project. A thread on another machine joins it there, in the project's copy on that machine.`,
+              ),
+            )
+          : Effect.void,
+      ),
+    );
+
   const readCaptain = (captainThreadId: ThreadId) =>
     threads.getThreadRecords(captainThreadId, []).pipe(
       Effect.map(({ thread }) => thread),
@@ -325,7 +341,9 @@ const make = Effect.gen(function* () {
 
   return CaptainClaims.of({
     move: Effect.fn("CaptainClaims.move")((input) =>
-      input.move === "take" ? take(input) : giveBack(input),
+      input.move === "take"
+        ? refuseForProject(input.captainThreadId).pipe(Effect.andThen(take(input)))
+        : giveBack(input),
     ),
     claim,
     lost,

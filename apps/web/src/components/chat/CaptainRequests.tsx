@@ -52,6 +52,11 @@ import { textDirection } from "~/textDirection";
 
 import ChatMarkdown from "../ChatMarkdown";
 import { CircleHelpFilledIcon } from "../Icons";
+import {
+  PreviousQuestion,
+  RequestRepository,
+  StaleRequestNote,
+} from "../projectHome/ProjectRequestSlots";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { BackgroundThreadContext } from "./backgroundThread";
@@ -223,6 +228,7 @@ function QuestionBody({
       />
       {active === null || active === undefined ? null : (
         <form className="flex items-center gap-2 px-4 pt-1 pb-3" onSubmit={submitCustom}>
+          <PreviousQuestion draftKey={draftKey} index={index} />
           {active.allowCustomAnswer === false ? (
             <span className="flex-1" />
           ) : (
@@ -313,14 +319,14 @@ function RequestBody(props: {
   const { request } = props;
   const { thread } = request;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-  const staleNote = (
+  const ask = () => props.onAskCaptain(threadRef, thread.title);
+  const captainNote = (
     <T>
       Its session ended before you answered.{" "}
-      <InlineButton onClick={() => props.onAskCaptain(threadRef, thread.title)}>
-        Ask the captain to pick it up again
-      </InlineButton>
+      <InlineButton onClick={ask}>Ask the captain to pick it up again</InlineButton>
     </T>
   );
+  const staleNote = <StaleRequestNote captain={captainNote} onAsk={ask} />;
   switch (request.kind) {
     case "question":
       return <QuestionBody request={request} staleNote={staleNote} />;
@@ -406,6 +412,7 @@ export function CaptainRequests(props: {
               </span>
             </InlineButton>
           )}
+          <RequestRepository request={request} />
         </span>
         {requests.length > 1 ? (
           <span className="flex shrink-0 items-center text-muted-foreground tabular-nums">

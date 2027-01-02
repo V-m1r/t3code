@@ -632,6 +632,7 @@ export const messageHitsQuery = (
           SELECT 1 FROM orchestration_v2_projection_threads AS captain
           WHERE captain.thread_id = messages.thread_id
             AND messages.created_at >= json_extract(captain.payload_json, '$.captain.promotedAt')
+            AND json_extract(captain.payload_json, '$.captain.project') IS NOT 1
         )
       )
       -- Nor can they reach a rolled-back turn, or a message of a stopped turn
@@ -721,6 +722,7 @@ const captainMessagesQuery = (
       json_type(threads.payload_json, '$.captain') = 'object'
       OR json_type(threads.payload_json, '$.captainEndedAt') = 'text'
     )
+    AND json_extract(threads.payload_json, '$.captain.project') IS NOT 1
     AND projects.deleted_at IS NULL
     ${projectIds === null ? sql`` : sql`AND threads.project_id IN (SELECT value FROM json_each(${projectIds}))`}
     AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))

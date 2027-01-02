@@ -125,6 +125,7 @@ import { joinWaitingSteers, restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import { ordinaryCaptain } from "@t3tools/shared/projectHome";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
   ContextHandoffBackgroundWorkError,
@@ -2505,14 +2506,12 @@ export const layer: Layer.Layer<
         DateTime.formatIso(projection.thread.snoozedUntil) === INDEFINITE_SNOOZE_UNTIL
           ? `${askedText}\n\n${SNOOZED_WAKE_NOTE}`
           : askedText;
+      const captain = ordinaryCaptain(projection.thread);
       const untoldMoves =
-        projection.thread.captain == null || plainText
-          ? []
-          : yield* readUntoldMoves(projectionStore, threadId);
-      const captainInstructions =
-        projection.thread.captain == null ? null : yield* readCaptainInstructions();
+        captain === null || plainText ? [] : yield* readUntoldMoves(projectionStore, threadId);
+      const captainInstructions = captain === null ? null : yield* readCaptainInstructions();
       const notedText =
-        projection.thread.captain == null || plainText
+        captain === null || plainText
           ? wokenText
           : withUntoldMoves(
               withCaptainNote(
@@ -2523,7 +2522,7 @@ export const layer: Layer.Layer<
               untoldMoves,
             );
       const compactedAt =
-        projection.thread.captain == null
+        captain === null
           ? null
           : yield* readCompactedAt(projectionStore, threadId, providerThread.id);
       const briefedAt = yield* DateTime.now;
@@ -2531,7 +2530,7 @@ export const layer: Layer.Layer<
         slashCommand
           ? ""
           : captainBrief(
-              projection.thread,
+              { ...projection.thread, captain },
               projection.attempts.flatMap((source) => {
                 const heardIn = projection.runs.find((candidate) => candidate.id === source.runId);
                 return heardIn === undefined ||

@@ -1,6 +1,9 @@
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import {
+  EnvironmentAuthenticatedPrincipal,
+  EnvironmentHttpApi,
+} from "@t3tools/contracts/environmentHttp";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import { OrchestrationV2ThreadBoundedSnapshot } from "@t3tools/contracts/orchestrationV2";
 import { dedupeHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
@@ -37,6 +40,7 @@ import {
   OLDER_THREAD_USER_TURN_LIMIT,
   type DeferredWorkMode,
 } from "./threadHistoryPaging.ts";
+import * as ProjectHomePhones from "./projectHomePhones.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import {
@@ -116,8 +120,8 @@ export const layer = HttpApiBuilder.group(
         });
         const projects = yield* enrichProjectShells(snapshot.projects);
         return {
-          ...snapshot,
-          eventLogId: applicationEvents.eventLogId,
+          ...(yield* ProjectHomePhones.presentThreads(snapshot)),
+          eventLogId: (yield* ProjectHomePhones.phoneEvents(applicationEvents)).eventLogId,
           projects,
           projectIdentities: projectIdentitiesDigest(projects),
           ...(options.compactShell ? { compactShell: true as const } : {}),
@@ -135,10 +139,11 @@ export const layer = HttpApiBuilder.group(
       readonly eventLogId?: string;
       readonly compactShell?: string;
       readonly compactIds?: string;
+      readonly events: typeof applicationEvents;
     }) => {
       const resumeFrom = query.resumeFrom === undefined ? Number.NaN : Number(query.resumeFrom);
       return loadShellUnlessResumable({
-        events: applicationEvents,
+        events: query.events,
         resumeFrom: Number.isSafeInteger(resumeFrom) && resumeFrom >= 0 ? resumeFrom : undefined,
         eventLogId: query.eventLogId,
         listActiveSubagentThreadIds: threadManagement.listActiveSubagentThreadIds(),
@@ -249,7 +254,11 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.orchestration.shellSnapshot")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.identifier);
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
-          return yield* answerShellSnapshot(args.query).pipe(
+          const { sessionId } = yield* EnvironmentAuthenticatedPrincipal;
+          return yield* ProjectHomePhones.phoneEvents(applicationEvents).pipe(
+            Effect.flatMap((events) => answerShellSnapshot({ ...args.query, events })),
+            ProjectHomePhones.forSession(sessionId),
+            Effect.provideService(SqlClient.SqlClient, sql),
             traceLocalHandlerWork,
             Effect.catch((cause) =>
               failEnvironmentInternal("orchestration_snapshot_failed", cause),

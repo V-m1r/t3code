@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProjectCopies } from "@t3tools/contracts/project";
 import {
   type OrchestrationV2HistoricalMessage,
   OrchestrationV2AppThread,
@@ -67,6 +68,22 @@ export const ProviderAdapterRuntimeWorkspace = Schema.Struct({
   ),
   /** Folder paths outside `cwd`. Adapters grant them as writable roots where the provider can. */
   extraRoots: Schema.Array(Schema.String),
+  /** Set when the project has a home or instructions, and where either was so before. */
+  project: Schema.optional(
+    Schema.Struct({
+      title: Schema.String,
+      instructions: Schema.String,
+      isHome: Schema.Boolean,
+      /** Another thread is the home, and hears how this one ends. */
+      hasHome: Schema.optional(Schema.Literal(true)),
+      /** The home's project on other machines. */
+      copies: Schema.optional(ProjectCopies),
+      /** Not the home now, but its conversation, or the one it was forked from, may say it is. */
+      wasHome: Schema.optional(Schema.Literal(true)),
+      /** The instructions are not those the thread began with. They may also be gone. */
+      instructionsChanged: Schema.optional(Schema.Literal(true)),
+    }),
+  ),
 });
 export type ProviderAdapterRuntimeWorkspace = typeof ProviderAdapterRuntimeWorkspace.Type;
 

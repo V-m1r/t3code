@@ -1,5 +1,6 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 
+import { buildProjectInstructions } from "./projectInstructions.ts";
 import type { ProviderAdapterRuntimePolicy } from "./ProviderAdapter.ts";
 
 /** Omit feedback instructions when the tool is disabled. */
@@ -44,7 +45,9 @@ export function buildRuntimeInstructions(runtime: {
     runtime.pullRequestLinking === false
       ? runtimeInfo
       : `${runtimeInfo}\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`;
-  return [linked + feedback, ...(workspace === "" ? [] : [workspace])].join("\n\n");
+  const project =
+    runtime.runtimePolicy === undefined ? [] : buildProjectInstructions(runtime.runtimePolicy);
+  return [linked + feedback, ...(workspace === "" ? [] : [workspace]), ...project].join("\n\n");
 }
 
 const isUnnamedSetting = (value: string) => /^(auto|default)$/i.test(value);
@@ -54,16 +57,16 @@ function toSingleLine(value: string): string {
 }
 
 // Codex truncates context entries over 4,000 bytes, and this block is sent as its own entry.
-const WORKSPACE_INSTRUCTIONS_MAX_BYTES = 3_600;
+export const WORKSPACE_INSTRUCTIONS_MAX_BYTES = 3_600;
 const FOLDER_NAME_MAX_LENGTH = 64;
 // Control characters and Unicode line separators would let a name or path add lines.
 const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 const textEncoder = new TextEncoder();
 
-const byteLength = (value: string) => textEncoder.encode(value).length;
+export const byteLength = (value: string) => textEncoder.encode(value).length;
 
 /** Names come from users and disk; keep each one a short label that cannot close the block. */
-function folderLabel(name: string): string {
+export function folderLabel(name: string): string {
   const label = Array.from(
     name.replaceAll(LINE_BREAKING, " ").replaceAll(/[<>`]/g, " ").replaceAll(/\s+/g, " ").trim(),
   );

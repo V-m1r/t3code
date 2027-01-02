@@ -68,6 +68,7 @@ import {
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
+import { makeReceive, type ReceiveTaskFolder } from "./receiveTaskFolder.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
@@ -75,6 +76,8 @@ import { withWorkspaceLease } from "./workspaceLease.ts";
 // Each worktree is a checkout: enough at once to finish four repositories together, few enough
 // to leave Git's server-wide process slots to running threads.
 const REPOSITORY_CONCURRENCY = 4;
+/** A project can track 128 folders; an error lists only so many of them. */
+const REPOSITORY_CHOICES_MAX = 20;
 const LAYOUT_COMMAND_TIMEOUT_MS = 600_000;
 
 /** What a new task folder will hold, decided before anything is created. */
@@ -210,6 +213,8 @@ export class TaskFolders extends Context.Service<
       },
       TaskFolderError
     >;
+    /** See `receiveTaskFolder.ts`. */
+    readonly receive: ReceiveTaskFolder;
     /**
      * The worktree an existing thread asks for in its project folder: a task folder with the
      * default repositories when the project there tracks Git folders. Null otherwise, and for a
@@ -800,9 +805,28 @@ const make = Effect.gen(function* () {
         .map((folder) => folder.path);
     } else {
       const selected = new Map<string, ProjectTrackedFolder>();
+      const sharesName = (folder: ProjectTrackedFolder) =>
+        tracked.some((other) => other !== folder && other.name === folder.name);
+      const choices = () => {
+        const listed = tracked
+          .slice(0, REPOSITORY_CHOICES_MAX)
+          .map((folder) => (sharesName(folder) ? folder.path : folder.name));
+        const more = tracked.length - listed.length;
+        return listed.length === 0
+          ? ""
+          : ` Choose from: ${listed.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
+      };
       for (const requested of input.repositories) {
         const requestedPath = path.resolve(requested.path);
-        const folder = classified.find((candidate) => sameFolder(candidate.path, requestedPath));
+        const named = tracked.filter((candidate) => candidate.name === requested.path);
+        const atPath = classified.find((candidate) => sameFolder(candidate.path, requestedPath));
+        if (named.length > 1) {
+          return yield* new TaskFolderError({
+            operation: "plan",
+            detail: `Project "${project.title}" has ${named.length} repositories named "${requested.path}". Give the full path of one: ${named.map((folder) => folder.path).join(", ")}.`,
+          });
+        }
+        const folder = atPath ?? named[0];
         // A submodule comes with its repository's worktree; clients cannot tell one apart.
         if (folder?.submodule === true) continue;
         if (folder === undefined || !folder.git || folder.path === projectRoot) {
@@ -810,7 +834,7 @@ const make = Effect.gen(function* () {
             operation: "plan",
             detail:
               folder === undefined
-                ? `"${requested.path}" is not a tracked folder of project "${project.title}".`
+                ? `"${requested.path}" is not a tracked folder of project "${project.title}".${choices()}`
                 : `"${requested.path}" is not a Git repository, so it cannot get a worktree.`,
           });
         }
@@ -2266,6 +2290,25 @@ const make = Effect.gen(function* () {
   return TaskFolders.of({
     plan,
     create,
+    receive: makeReceive({
+      plan,
+      allocateRoot: (taskPlan, name) =>
+        allocateRoot(taskPlan, name).pipe(
+          Effect.tap((root) => Effect.sync(() => failedCreations.delete(root))),
+        ),
+      linkFolder,
+      mapped,
+      remove: (taskFolder) =>
+        removeLocked(taskFolder, {
+          force: true,
+          forget: true,
+          projectCommands: "request-not-permitted",
+        }),
+      fail: (prefix) => fail("create", prefix),
+      store,
+      fileSystem,
+      path,
+    }),
     createForProjectFolder,
     addRepository,
     find: store.findContaining,

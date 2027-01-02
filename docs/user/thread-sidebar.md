@@ -2,7 +2,7 @@
 
 ## Start a thread
 
-Choose **New thread** and a project. On web or desktop, Shift-click to use the current project. Mobile reuses the last project unless you turn off **Settings → General → Use last project**.
+Choose **New thread** and a project. On web or desktop, tick several to [join them in one project](./multi-repo-projects.md#run-a-project-from-one-conversation), or Shift-click **New thread** to use the current project. Mobile reuses the last project unless you turn off **Settings → General → Use last project**.
 
 Threads in one checkout share files and a branch. Choose **New worktree** for isolation, or **New thread in this worktree** in the branch toolbar to share one. On web and desktop, Shift-click several models in a new Git thread to give each the same prompt in its own worktree.
 
@@ -14,7 +14,7 @@ Pick **No project** (`mod+alt+n` on web or desktop). **Turn into project** keeps
 
 ## Move or repair a thread
 
-Choose **Move to project…** on an idle thread. The conversation, its side chats and [subagents](./subagents.md), and its link follow you. Files stay behind. A side chat or subagent that is still working, or a subagent with its own worktree, blocks the move. [Moving between machines](./remote-access.md#continue-a-thread-on-another-machine) can transfer files too.
+Choose **Move to project…** on an idle thread (**Move to project → Another repository…** on web and desktop). The conversation, its side chats and [subagents](./subagents.md), and its link follow you. Files stay behind, except in a project that joins several repositories, where the threads [keep their folder and branch](./multi-repo-projects.md#run-a-project-from-one-conversation). A side chat or subagent that is still working blocks the move, and so does a subagent with its own worktree where files stay behind. [Moving between machines](./remote-access.md#continue-a-thread-on-another-machine) can transfer files too.
 
 For a missing workspace, restore it and choose **Check again**, **Choose folder** for a worktree, or **Continue without project** for an empty folder. **Change project folder** affects every thread using that project folder.
 

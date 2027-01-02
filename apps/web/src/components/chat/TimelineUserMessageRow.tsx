@@ -12,9 +12,9 @@ import {
   type ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
-import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
+import { isThreadMoveMessage, threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import { messageSenderReference, threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
 import {
   resolveUserMessageDelivery,
@@ -25,6 +25,8 @@ import {
 import { Link } from "@tanstack/react-router";
 import { SideThreadsOpenContext } from "../../hooks/useSideThreadTrigger";
 import { useThreadTitle } from "../../state/threadTitles";
+import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
+import { useThreadStructureValue } from "../../state/entities";
 import { useEnvironmentLabel, useEnvironmentMachine } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { useEnvironmentQuery } from "../../state/query";
@@ -58,6 +60,7 @@ import {
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
+import { ProjectMoveProgress } from "./ProjectMoveProgress";
 import { FreshSessionRow, useModelSwitchNote } from "./V2LifecycleRow";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
 import { AttachmentImage } from "../media/AttachmentImage";
@@ -445,11 +448,18 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
         }
       />
     ) : isThreadMoveMessage(row.message) ? (
-      <ThreadMovedRow
-        from={row.message.linkedSender ?? null}
-        toEnvironmentId={ctx.activeThreadEnvironmentId}
-        onOpenThread={ctx.onOpenThread}
-      />
+      <>
+        <ThreadMovedRow
+          from={row.message.linkedSender ?? null}
+          toEnvironmentId={ctx.activeThreadEnvironmentId}
+          onOpenThread={ctx.onOpenThread}
+        />
+        {/* Only under its latest move: the record is of that one. */}
+        {ctx.threadRef !== null &&
+        row.message.id === threadMoveMessageId(ctx.threadRef.threadId) ? (
+          <ThreadProjectMove threadRef={ctx.threadRef} onOpenThread={ctx.onOpenThread} />
+        ) : null}
+      </>
     ) : null;
   return (
     <>
@@ -465,6 +475,19 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
         <UserTimelineRow row={row} note={note} />
       )}
     </>
+  );
+}
+
+const selectProjectMove = (thread: ThreadStructure | null) => thread?.thread.projectMove ?? null;
+
+/** The rest of a project, following its main thread. */
+function ThreadProjectMove(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+}) {
+  const record = useThreadStructureValue(props.threadRef, selectProjectMove);
+  return record === null ? null : (
+    <ProjectMoveProgress record={record} onOpenThread={props.onOpenThread} />
   );
 }
 

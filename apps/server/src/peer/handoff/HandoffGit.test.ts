@@ -18,6 +18,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as HandoffGit from "./HandoffGit.ts";
+import type { HandoffBranchRules } from "./projectHandoffGit.ts";
 
 // A thread's git work moves from the laptop's checkout to the box's clone of
 // the same repository: the commits the remote lacks, the edits, the deletes
@@ -1967,6 +1968,115 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         });
         assert.equal(applied.branch, "fix/login");
         assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), packed.tip);
+      }),
+    ),
+  );
+
+  it.effect("settles a taken branch for a project's move, and takes all of it back", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, box, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h4", outDir });
+        // The checkout of a thread that left the box earlier: staged, unstaged and new files.
+        const old = path.join(root, "old-worktree");
+        yield* sh(box, ["worktree", "add", "--quiet", "-b", "fix/login", old, "main"]);
+        yield* fileSystem.writeFileString(path.join(old, "app.ts"), "staged\n");
+        yield* sh(old, ["add", "app.ts"]);
+        yield* fileSystem.writeFileString(path.join(old, "app.ts"), "unstaged\n");
+        yield* fileSystem.writeFileString(path.join(old, "extra.ts"), "new\n");
+        const main = yield* sh(box, ["rev-parse", "main"]);
+        const holds = Effect.gen(function* () {
+          return {
+            status: yield* status(old),
+            staged: yield* sh(old, ["diff", "--cached"]),
+            unstaged: yield* sh(old, ["diff"]),
+          };
+        });
+        const before = yield* holds;
+        const applyWith = (name: string, rules: Partial<HandoffBranchRules>, repoRoot = box) =>
+          handoff.apply({
+            repoRoot,
+            worktreePath: path.join(root, name),
+            handoffId: "h4",
+            bundlePath: packed.bundlePath,
+            branch: packed.branch,
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+            onBranchTaken: {
+              suffix: "macbook",
+              mayDetach: () => Effect.succeed(false),
+              sentTips: () => Effect.succeed([]),
+              ...rules,
+            },
+          });
+        const branchIn = (cwd: string) => sh(cwd, ["branch", "--show-current"]);
+
+        // A live thread has it: the work arrives beside it, and again beside that.
+        const beside = yield* applyWith("beside", {});
+        assert.equal(beside.branch, "fix/login-macbook");
+        const again = yield* applyWith("again", {});
+        assert.equal(again.branch, "fix/login-macbook-2");
+        yield* again.undo;
+        yield* beside.undo;
+        assert.equal(yield* branchIn(old), "fix/login");
+        assert.equal(yield* sh(box, ["branch", "--list", "fix/login-*"]), "");
+
+        // Its thread moved away: the checkout lets go, and only that changes about it.
+        const followed = yield* applyWith("followed", { mayDetach: () => Effect.succeed(true) });
+        assert.equal(followed.branch, "fix/login");
+        assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), packed.tip);
+        assert.equal(yield* branchIn(old), "");
+        assert.equal(yield* sh(old, ["rev-parse", "HEAD"]), main);
+        assert.deepEqual(yield* holds, before);
+        yield* followed.undo;
+        assert.equal(yield* branchIn(old), "fix/login");
+        assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), main);
+        assert.deepEqual(yield* holds, before);
+
+        // Its folder is gone, or on an unplugged drive: Git cannot let go there, so it keeps the name.
+        yield* fileSystem.rename(old, `${old}-away`);
+        const away = yield* applyWith("away", { mayDetach: () => Effect.succeed(true) });
+        assert.equal(away.branch, "fix/login-macbook");
+        yield* away.undo;
+        yield* fileSystem.rename(`${old}-away`, old);
+        assert.equal(yield* branchIn(old), "fix/login");
+        assert.deepEqual(yield* holds, before);
+
+        // New commits here that never left: they win their name, even where nothing holds it.
+        yield* sh(old, ["commit", "--quiet", "-am", "box-only work"]);
+        const theirs = yield* sh(old, ["rev-parse", "HEAD"]);
+        const parted = yield* applyWith("parted", { mayDetach: () => Effect.succeed(true) });
+        assert.equal(parted.branch, "fix/login-macbook");
+        assert.equal(yield* branchIn(old), "fix/login");
+        assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), theirs);
+        yield* parted.undo;
+
+        // Exactly what left here, so it was rewritten over there. The old commits stay reachable.
+        const rewritten = yield* applyWith("rewritten", {
+          mayDetach: () => Effect.succeed(true),
+          sentTips: () => Effect.succeed([main, theirs]),
+        });
+        assert.equal(rewritten.branch, "fix/login");
+        assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), packed.tip);
+        assert.equal(yield* sh(box, ["rev-parse", "refs/t3code/before-move/h4/fix/login"]), theirs);
+        yield* rewritten.undo;
+        assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), theirs);
+        assert.equal(yield* branchIn(old), "fix/login");
+        assert.equal(yield* sh(box, ["for-each-ref", "refs/t3code"]), "");
+
+        // The user's own checkout never lets go, whoever says it may.
+        yield* sh(box, ["worktree", "remove", "--force", old]);
+        yield* sh(box, ["checkout", "--quiet", "fix/login"]);
+        const users = yield* applyWith("users", {
+          mayDetach: () => Effect.succeed(true),
+          sentTips: () => Effect.succeed([theirs]),
+        });
+        assert.equal(users.branch, "fix/login-macbook");
+        assert.equal(yield* branchIn(box), "fix/login");
       }),
     ),
   );

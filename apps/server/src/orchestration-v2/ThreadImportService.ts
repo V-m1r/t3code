@@ -31,6 +31,7 @@ import * as Schema from "effect/Schema";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ImportedHistory from "./importedHistory.ts";
+import * as ProjectThreadImport from "./projectThreadImport.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 const IMPORT_EVENT_PREFIX = "thread-import:v1";
@@ -73,8 +74,10 @@ export type ThreadImportError =
 
 /** A checkout an import prepared for its thread. */
 export interface ImportedWorkspace {
-  readonly worktreePath: string;
+  /** Null for a thread that works in the project's own folder. */
+  readonly worktreePath: string | null;
   readonly branch: string | null;
+  readonly renamedBranches?: ProjectThreadImport.RenamedBranches;
   readonly undo: Effect.Effect<void>;
   /** Spends resources (such as a pending upload) only after the thread is durably written. */
   readonly commit?: Effect.Effect<void>;
@@ -98,6 +101,8 @@ export class ThreadImportService extends Context.Service<
         readonly workspace?: (
           threadId: ThreadId,
         ) => Effect.Effect<ImportedWorkspace, OrchestratorMcpFailure>;
+        readonly onLanded?: ProjectThreadImport.ProjectImportSteps["onLanded"];
+        readonly notes?: ProjectThreadImport.ProjectImportSteps["notes"];
       },
     ) => Effect.Effect<
       OrchestratorMcpThreadImportResult,
@@ -151,7 +156,8 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const uploadOf = (input: ImportInput) => input.bundle?.attachmentId ?? input.scratch;
+  const uploadOf = (input: ImportInput) =>
+    input.bundle?.attachmentId ?? input.scratch ?? ProjectThreadImport.projectUploadOf(input);
 
   const keepFailure = (threadId: ThreadId, input: ImportInput, failure: OrchestratorMcpFailure) =>
     Effect.sync(() => {
@@ -201,6 +207,7 @@ const make = Effect.gen(function* () {
           environmentId: input.source.environmentId,
           threadId: input.source.threadId,
         },
+        ...ProjectThreadImport.projectThreadFields(input, workspace),
         ...(workspace && input.subagentBranches?.length
           ? { movedSubagentBranches: input.subagentBranches.map(({ branch }) => branch) }
           : {}),
@@ -233,6 +240,11 @@ const make = Effect.gen(function* () {
               payload: thread,
             },
             ...historyEvents(threadId, input.messages),
+            ...(yield* ProjectThreadImport.idleArrivalEvents(input, workspace, {
+              prefix: IMPORT_EVENT_PREFIX,
+              threadId,
+              now,
+            })),
           ],
         })
         .pipe(
@@ -279,8 +291,14 @@ const make = Effect.gen(function* () {
     if (workspace?.commit !== undefined) {
       yield* workspace.commit;
     }
-    const runId = yield* startContinuation(threadId, input);
-    return { threadId, projectId: input.projectId, created: landed === null, runId };
+    const { continuationPrompt, renamed } = yield* ProjectThreadImport.landProjectThread(
+      threadId,
+      input,
+      landed,
+      workspace,
+    ).pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
+    const runId = yield* startContinuation(threadId, { ...input, continuationPrompt });
+    return { threadId, projectId: input.projectId, created: landed === null, runId, ...renamed };
   });
 
   const importThread: ThreadImportService["Service"]["importThread"] = Effect.fn(
