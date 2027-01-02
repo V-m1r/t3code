@@ -4,7 +4,6 @@ import {
   HANDOFF_LINK_DEFAULT_ACCESS,
   handoffLinkCandidates,
   handoffRequestDisplay,
-  handoffRequestWording,
   type HandoffRequestItem,
   handoffRequestTarget,
 } from "@t3tools/client-runtime/handoff-request";
@@ -47,6 +46,8 @@ import { useTheme } from "../../ui/theme.ts";
 import { LINK_ACCESS_CHOICES } from "./LinkRequestCard.tsx";
 import { Card, RequestError, RequestNote, RequestOutcome } from "./RequestCards.tsx";
 import { useHandoffProject } from "./useHandoffProject.tsx";
+
+const TITLE = msg("Move this thread");
 
 function ChoiceRow(props: {
   readonly label: string;
@@ -107,12 +108,7 @@ export function HandoffRequestCard(props: {
   }
   const icon =
     display.kind === "pending-elsewhere" ? "lock" : display.accepted ? "checkmark" : "minus";
-  return (
-    <RequestOutcome
-      icon={icon}
-      label={`${handoffRequestWording(item, m).title} · ${display.label}`}
-    />
-  );
+  return <RequestOutcome icon={icon} label={`${m(TITLE)} · ${display.label}`} />;
 }
 
 function PendingHandoffRequest(props: {
@@ -136,11 +132,7 @@ function PendingHandoffRequest(props: {
         m(msg("Could not load linked machines.")))
       : null;
   const [picked, setPicked] = useState<EnvironmentId | null>(null);
-  const [pickedAccess, setAccess] = useState<AuthMcpClientAccess>(HANDOFF_LINK_DEFAULT_ACCESS);
-  // A project's threads would stop for approvals nobody sees over a link with less.
-  const movesProject = item.move !== undefined;
-  const access = movesProject ? "full-access" : pickedAccess;
-  const wording = handoffRequestWording(item, m);
+  const [access, setAccess] = useState<AuthMcpClientAccess>(HANDOFF_LINK_DEFAULT_ACCESS);
   const [busy, setBusy] = useState<"move" | "decline" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
@@ -270,7 +262,7 @@ function PendingHandoffRequest(props: {
     <Card>
       <View layout={{ gap: 4 }}>
         <Text fontSize={16} fontWeight="bold" color={theme.foreground}>
-          {wording.question}
+          {m(msg("Move this thread to another machine?"))}
         </Text>
         <RequestNote>
           {outboxWaiting
@@ -283,7 +275,11 @@ function PendingHandoffRequest(props: {
               ? (targetsError ?? m(msg("Asking linked machines…")))
               : options.length === 0 && linkable.length === 0
                 ? m(msg("This machine has no linked machines."))
-                : wording.detail}
+                : m(
+                    msg(
+                      "It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.",
+                    ),
+                  )}
         </RequestNote>
       </View>
       {error !== null ? (
@@ -330,13 +326,7 @@ function PendingHandoffRequest(props: {
           )}
         </RequestNote>
       ) : null}
-      {toLink !== undefined && movesProject ? (
-        <RequestNote>
-          {m(
-            msg`This links the two machines. From then on, agents here can work on ${{ machine: toLink.label }} with full access.`,
-          )}
-        </RequestNote>
-      ) : toLink !== undefined ? (
+      {toLink !== undefined ? (
         <>
           <RequestNote>
             {m(

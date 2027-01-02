@@ -71,6 +71,7 @@
     "./remoteAccess": "./src/remoteAccess.ts",
     "./resourceTelemetry": "./src/resourceTelemetry.ts",
     "./review": "./src/review.ts",
+    "./projectHubRpc": "./src/projectHubRpc.ts",
     "./rpc": "./src/rpc.ts",
     "./scheduledTask": "./src/scheduledTask.ts",
     "./secretReference": "./src/secretReference.ts",

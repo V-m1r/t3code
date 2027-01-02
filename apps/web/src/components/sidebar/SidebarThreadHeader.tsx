@@ -24,12 +24,14 @@ export interface SidebarThreadHeaderProps {
   hasProjects: boolean;
   projectScope: ReactNode;
   onNewThread: (event: ReactMouseEvent) => void;
+  newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
   newThreadInProjectShortcutLabel: string | null | undefined;
+  showNewThreadInProjectHint: boolean;
   searchInputRef: RefObject<HTMLInputElement | null>;
   searchQuery: string;
   onSearchQueryChange: (value: string) => void;
-  onSearchFocus: () => void;
+  onSearchClick: () => void;
   onSearchKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   isSearching: boolean;
   searchResultKeys: ReadonlyArray<string>;
@@ -41,12 +43,14 @@ export function SidebarThreadHeader({
   hasProjects,
   projectScope,
   onNewThread,
+  newThreadDisabled,
   newThreadShortcutLabel,
   newThreadInProjectShortcutLabel,
+  showNewThreadInProjectHint,
   searchInputRef,
   searchQuery,
   onSearchQueryChange,
-  onSearchFocus,
+  onSearchClick,
   onSearchKeyDown,
   isSearching,
   searchResultKeys,
@@ -66,7 +70,7 @@ export function SidebarThreadHeader({
           inputRef={searchInputRef}
           query={searchQuery}
           onQueryChange={onSearchQueryChange}
-          onFocus={onSearchFocus}
+          onClick={onSearchClick}
           onKeyDown={onSearchKeyDown}
           isSearching={isSearching}
           resultKeys={searchResultKeys}
@@ -93,15 +97,20 @@ export function SidebarThreadHeader({
         <SidebarHeaderIconButton
           label={gt`New thread`}
           tooltip={
-            <span className="flex flex-col gap-0.5">
-              <span>{newThreadLabel}</span>
-              <span className="text-muted-foreground">
-                {newThreadInProjectShortcutLabel
-                  ? gt`New thread in current project: Shift+click (${{ shortcut: newThreadInProjectShortcutLabel }})`
-                  : gt`New thread in current project: Shift+click`}
+            showNewThreadInProjectHint ? (
+              <span className="flex flex-col gap-0.5">
+                <span>{newThreadLabel}</span>
+                <span className="text-muted-foreground">
+                  {newThreadInProjectShortcutLabel
+                    ? gt`New thread in current project: Shift+click (${{ shortcut: newThreadInProjectShortcutLabel }})`
+                    : gt`New thread in current project: Shift+click`}
+                </span>
               </span>
-            </span>
+            ) : (
+              newThreadLabel
+            )
           }
+          disabled={newThreadDisabled}
           onClick={onNewThread}
         >
           <SquarePenIcon />
@@ -119,7 +128,7 @@ function SidebarSearchInput({
   inputRef: RefObject<HTMLInputElement | null>;
   query: string;
   onQueryChange: (value: string) => void;
-  onFocus: () => void;
+  onClick: () => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   isSearching: boolean;
   resultKeys: ReadonlyArray<string>;
@@ -140,7 +149,7 @@ function SidebarSearchInput({
       dir={textDirection(props.query) ?? "auto"}
       value={props.query}
       onChange={(event) => props.onQueryChange(event.currentTarget.value)}
-      onFocus={props.onFocus}
+      onClick={props.onClick}
       onKeyDown={props.onKeyDown}
       placeholder={gt({ context: "search field placeholder" })`Search`}
       aria-label={gt`Search threads`}

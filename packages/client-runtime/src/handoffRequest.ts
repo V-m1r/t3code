@@ -1,9 +1,8 @@
-import { mSource, msg, part, plural } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
-import type { ProjectMoveRecord } from "@t3tools/contracts/projectMove";
 
 import type { LinkableMachine } from "./linkRequest.ts";
 import type { EnvironmentProject } from "./state/models.ts";
@@ -19,81 +18,11 @@ export type HandoffRequestDisplay =
   | { readonly kind: "pending-elsewhere"; readonly label: string }
   | { readonly kind: "answered"; readonly accepted: boolean; readonly label: string };
 
-/** What the card asks: to move its thread, a project's threads, or the whole project. */
-export function handoffRequestWording(
-  item: Pick<HandoffRequestItem, "move">,
-  resolve: M = mSource,
-): { readonly title: string; readonly question: string; readonly detail: string } {
-  if (item.move === undefined) {
-    return {
-      title: resolve(msg("Move this thread")),
-      question: resolve(msg("Move this thread to another machine?")),
-      detail: resolve(
-        msg(
-          "It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.",
-        ),
-      ),
-    };
-  }
-  const title = resolve(msg("Continue on another machine"));
-  const question = resolve(msg("Continue on another machine?"));
-  const count = item.move.threadIds?.length;
-  return {
-    title,
-    question,
-    detail:
-      count === undefined
-        ? resolve(
-            msg(
-              "The project's main thread and its open threads move with their conversations and their code, uncommitted changes included. The copies here become read-only.",
-            ),
-          )
-        : resolve(
-            msg`${plural(
-              { count },
-              {
-                one: part`${{ count }} thread moves with its conversation and its code. The project's main thread stays here.`,
-                other: part`${{ count }} threads move with their conversations and their code. The project's main thread stays here.`,
-              },
-            )}`,
-          ),
-  };
-}
-
-/** How an accepted project move goes, in one line. */
-function projectMoveLine(record: ProjectMoveRecord, resolve: M): string {
-  const machine = record.to.label;
-  const leaving = record.threads.filter((thread) => thread.state !== "stays");
-  const moved = leaving.filter((thread) => thread.state === "moved").length;
-  switch (record.state) {
-    case "preparing":
-      return record.detail ?? resolve(msg`Getting ${{ machine }} ready`);
-    case "moving":
-      return resolve(msg`${{ moved }} of ${{ count: leaving.length }} on ${{ machine }}`);
-    case "finished":
-      return resolve(msg`Moved to ${{ machine }}`);
-    case "failed":
-      return resolve(
-        msg`Could not move to ${{ machine }}: ${{ reason: record.detail ?? resolve(msg("something went wrong")) }}`,
-      );
-    case "cancelled":
-      return resolve(msg("Stopped"));
-  }
-}
-
 export function handoffRequestDisplay(
-  item: Pick<HandoffRequestItem, "handoffStatus" | "acceptedLabel" | "move">,
+  item: Pick<HandoffRequestItem, "handoffStatus" | "acceptedLabel">,
   visibility: "local" | "inherited" | "synthetic",
   resolve: M = mSource,
 ): HandoffRequestDisplay {
-  const progress = item.move?.progress;
-  if (item.handoffStatus === "accepted" && progress !== undefined) {
-    return {
-      kind: "answered",
-      accepted: progress.state !== "failed" && progress.state !== "cancelled",
-      label: projectMoveLine(progress, resolve),
-    };
-  }
   switch (item.handoffStatus) {
     case "pending":
       return visibility === "local"

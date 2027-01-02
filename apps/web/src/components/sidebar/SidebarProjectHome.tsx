@@ -8,6 +8,7 @@ import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
 } from "@t3tools/client-runtime/state/thread-status";
+import { THREAD_LIST_SETTLED_PAGE_COUNT } from "@t3tools/client-runtime/state/thread-list";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import type { ContextMenuSource } from "@t3tools/contracts/ipc";
@@ -24,14 +25,15 @@ import { ProjectFavicon } from "../ProjectFavicon";
 import { ProjectStageIcon } from "../projectHome/ProjectStageIcon";
 import { restThreadsLabel } from "../projectHome/projectThreadStatus";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
-import { useProjectSettledPages } from "../../state/olderSettledShelf";
+import { projectHomeRowId } from "../../hooks/useProjectGroups";
+import { useProjectSettledPages } from "../../state/projectSettledThreads";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { SidebarSettledMore } from "./SidebarListMarkers";
 import { JumpHintBadge, RelativeTimeLabel } from "./SidebarThreadRow";
 
-/** The heading's sidebar tree row; the project's thread rows name it as their parent. */
-export const projectHomeRowId = (key: string) => `project-home:${key}`;
+/** The look of the sidebar's own "Show more" under its Settled list. */
+const REVEAL_ROW_CLASS_NAME =
+  "flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground aria-disabled:cursor-default";
 
 /** One project's heading and threads. A thread can be dropped anywhere on it. */
 export function SidebarProjectGroup(props: {
@@ -265,17 +267,36 @@ export function SidebarProjectSettledMore(props: {
     settled: entry.settled,
     visibleCount: props.limit,
   });
+  const gt = useGT();
   if (props.hiddenCount <= 0) return null;
   const rowId = projectHomeRowId(entry.key);
+  const count = Math.min(props.hiddenCount, THREAD_LIST_SETTLED_PAGE_COUNT);
   return (
-    <SidebarSettledMore
-      rowId={`${rowId}:settled:more`}
-      shelfRow={`${rowId}:more`}
-      hiddenCount={props.hiddenCount}
-      loading={pages.loading}
-      failed={pages.failed}
-      onRetry={pages.retry}
-      onShowMore={props.onShowMore}
-    />
+    <li className="list-none" onContextMenu={(event) => event.preventDefault()}>
+      <button
+        type="button"
+        data-sidebar-row={`${rowId}:settled:more`}
+        data-sidebar-parent={`${rowId}:more`}
+        aria-disabled={pages.loading}
+        onClick={() => {
+          if (pages.loading) return;
+          pages.retry();
+          // A failed page was already counted when it was first asked for.
+          if (!pages.failed) props.onShowMore();
+        }}
+        className={REVEAL_ROW_CLASS_NAME}
+      >
+        {/* Plus means "add", so revealing more uses a chevron. */}
+        <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
+        {pages.loading
+          ? gt`Loading`
+          : pages.failed
+            ? gt`Could not load older threads. Retry`
+            : gt`${plural(
+                { count },
+                { one: part`Show ${{ count }} more`, other: part`Show ${{ count }} more` },
+              )}`}
+      </button>
+    </li>
   );
 }

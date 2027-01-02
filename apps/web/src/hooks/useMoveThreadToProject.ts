@@ -17,7 +17,6 @@ import { msg, useGT, useMessages } from "gt-react";
 import { create } from "zustand";
 
 import { openCommandPalette } from "../commandPaletteBus";
-import type { MoveMenuId } from "../components/threadActionMenu.logic";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { readProject, readThreadShell } from "../state/entities";
 import { projectEnvironment } from "../state/projects";
@@ -109,7 +108,7 @@ export function useMoveThreadToProject() {
     return true;
   };
   /** Runs a choice from the menu's Move to project. */
-  const runMenuChoice = (action: MoveMenuId, thread: EnvironmentThreadShell) => {
+  const runMenuChoice = (action: string, thread: EnvironmentThreadShell) => {
     const threadRef = scopeThreadRef(thread.environmentId, thread.id);
     if (action.startsWith("move-project:")) {
       const project = readProject(

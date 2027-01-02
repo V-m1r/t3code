@@ -8,7 +8,7 @@ import {
   isCommandPalettePopupMounted,
   useCommandPaletteStore,
 } from "./commandPaletteStore";
-import type { NewThreadListPreset } from "./components/CommandPalette.logic";
+import type { NewThreadListPreset } from "./components/projectHome/useNewThreadList";
 
 export interface CommandPaletteLinkedThreads {
   readonly environmentId: EnvironmentId;

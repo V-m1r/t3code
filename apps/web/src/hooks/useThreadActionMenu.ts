@@ -5,7 +5,11 @@ import {
   useSetThreadGroups,
 } from "../components/ThreadGroupDialog";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
 import {
@@ -27,7 +31,6 @@ import {
   buildThreadActionMenuItems,
   canMarkLatestRunUnread,
   isThreadTriageAction,
-  type MoveMenuId,
   threadActionRequiresOperate,
   type ThreadActionMenuId,
   type ThreadActionMenuState,
@@ -40,7 +43,7 @@ import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "..
 import { buildThreadRouteParams } from "../threadRoutes";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
-import { readThreadMoveTargets } from "../state/threadWorkspace";
+import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -48,7 +51,7 @@ import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
-  readIsProjectHome,
+  readEnvironmentCaptainsEnabled,
   readProjects,
   readThreadShell,
 } from "../state/entities";
@@ -67,8 +70,18 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { useUiStateStore } from "../uiStateStore";
 import { useCopyToClipboard } from "./useCopyToClipboard";
+import { isMoveMenuId } from "../components/projectHome/moveToProjectMenu";
+import { readProjectMenuState } from "../components/projectHome/projectThreadMenu";
 import { useMoveThreadToProject } from "./useMoveThreadToProject";
 import { type NewThreadHandler, useNewThreadHandler } from "./useHandleNewThread";
+import {
+  canRemoveFromCaptain,
+  captainMenuState,
+  captainOfMenu,
+  linkedCaptainOf,
+} from "@t3tools/client-runtime/state/captain";
+import { captainRefOf, readCaptainsFor, useMoveToCaptain } from "./useMoveToCaptain";
+import { useSetThreadCaptain } from "./useSetThreadCaptain";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
@@ -132,6 +145,8 @@ export function useThreadActionMenu(input: {
   } = useThreadActions();
   const setThreadGroups = useSetThreadGroups();
   const { runMenuChoice } = useMoveThreadToProject();
+  const setThreadCaptain = useSetThreadCaptain();
+  const moveToCaptain = useMoveToCaptain();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -162,19 +177,24 @@ export function useThreadActionMenu(input: {
     if (!thread) return null;
     const now = new Date();
     const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
-    // A project's own conversation stays open and in place; its threads settle and snooze.
-    const canPark = configLoaded && !readIsProjectHome(thread);
     const supports = {
-      settlement: canPark,
-      autoSettleOptOut: canPark && readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
-      snooze: canPark,
-      pinning: canPark,
+      settlement: configLoaded,
+      autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
+      snooze: configLoaded,
+      pinning: configLoaded,
       titleRegeneration: configLoaded,
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId, m);
     const groups = joinableGroups([thread]);
-    const moveTargets = readThreadMoveTargets(thread);
+    const parentThreadId = thread.lineage.parentThreadId;
+    const runBy =
+      linkedCaptainOf(thread) ??
+      (parentThreadId != null &&
+      canRemoveFromCaptain(thread.source, parentThreadId) &&
+      readThreadShell(scopeThreadRef(threadRef.environmentId, parentThreadId))?.captain
+        ? scopeThreadRef(threadRef.environmentId, parentThreadId)
+        : null);
     const canOperate = readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
     // Server visits override local watermarks, including mark-unread rewinds.
     const lastVisitedAt =
@@ -196,6 +216,9 @@ export function useThreadActionMenu(input: {
         isPoppedOut: wasPoppedOut,
         canRename: onStartRename !== undefined,
         ...(groups ? { grouped: !!thread.group, groups } : {}),
+        captain: captainMenuState(thread, readEnvironmentCaptainsEnabled(thread.environmentId)),
+        captains: readCaptainsFor([thread]),
+        canLeaveCaptain: runBy !== null,
         branch: thread.branch ?? null,
         isPinned: thread.pinnedAt != null,
         isSettled: supports.settlement && thread.settledOverride === "settled",
@@ -209,14 +232,12 @@ export function useThreadActionMenu(input: {
         supports,
         snoozePresets,
         canShareWithGuest,
-        ...(moveTargets === null ? {} : { moveTargets }),
+        canMoveWorkspace: canMoveThreadWorkspace(thread),
         canContinueElsewhere:
-          threadCanStartHandoff(thread.handoff) &&
-          // It moves together with its project, which its agent is asked for.
-          !readIsProjectHome(thread) &&
-          readCanMoveThreads(threadRef.environmentId),
+          threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
         ...(shortcutLabel ? { shortcutLabel } : {}),
+        ...readProjectMenuState(thread, configLoaded),
       },
       m,
     );
@@ -260,8 +281,10 @@ export function useThreadActionMenu(input: {
         if (group) void setThreadGroups([{ thread, group }]);
         return;
       }
-      if (action.startsWith("move-")) {
-        runMenuChoice(action as MoveMenuId, thread);
+      if (isMoveMenuId(action)) return runMenuChoice(action, thread);
+      if (action.startsWith("captain:")) {
+        const captain = captainOfMenu(action, readCaptainsFor([thread]));
+        if (captain) void moveToCaptain([threadRef], { to: captainRefOf(captain) });
         return;
       }
       const reportFailure = async (
@@ -279,6 +302,13 @@ export function useThreadActionMenu(input: {
           return;
         case "ungroup":
           void setThreadGroups(ungrouped([thread]));
+          return;
+        case "make-captain":
+        case "end-captain":
+          void setThreadCaptain(threadRef, action === "make-captain");
+          return;
+        case "leave-captain":
+          if (runBy !== null) void moveToCaptain([threadRef], { from: runBy });
           return;
         case "find":
           onFind?.(threadRef);
@@ -365,6 +395,9 @@ export function useThreadActionMenu(input: {
         }
         case "mark-unread":
           markThreadUnread(threadRef);
+          return;
+        case "move-workspace":
+          openThreadWorkspaceDialog(threadRef, "project");
           return;
         case "continue-elsewhere":
           openThreadHandoffDialog(threadRef);

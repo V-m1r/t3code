@@ -60,6 +60,7 @@ vi.mock("../state/session", () => ({
   readEnvironmentScopeDenied: (environmentId: string) => !state.granted.has(environmentId),
 }));
 vi.mock("../state/entities", () => ({
+  readEnvironmentCaptainsEnabled: () => false,
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
   readIsProjectHome: () => state.isProjectHome,
@@ -76,7 +77,12 @@ vi.mock("../state/entities", () => ({
   }),
   readProjects: () => [{ id: "project", environmentId: "secondary" }],
 }));
-vi.mock("../state/threadWorkspace", () => ({ readThreadMoveTargets: () => null }));
+vi.mock("../state/threadWorkspace", () => ({
+  openThreadWorkspaceDialog: () => recordEffect("move-workspace"),
+  canMoveThreadWorkspace: ({ environmentId }: { environmentId: string }) =>
+    state.granted.has(environmentId),
+  readThreadMoveTargets: () => null,
+}));
 vi.mock("./useMoveThreadToProject", () => ({
   useMoveThreadToProject: () => ({ runMenuChoice: () => recordEffect("move") }),
 }));
@@ -145,6 +151,11 @@ vi.mock("./useSettings", () => ({
       confirmThreadArchive: true,
       timestampFormat: "12-hour",
     }),
+}));
+vi.mock("./useMoveToCaptain", () => ({
+  captainRefOf: vi.fn(),
+  readCaptainsFor: () => [],
+  useMoveToCaptain: () => vi.fn(),
 }));
 vi.mock("./useThreadActions", () => ({
   canTurnThreadIntoProject: () => false,

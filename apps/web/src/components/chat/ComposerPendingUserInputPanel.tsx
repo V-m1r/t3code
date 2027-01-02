@@ -10,7 +10,6 @@ import {
   useId,
   useRef,
   useState,
-  type ReactNode,
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
@@ -31,18 +30,8 @@ import { ComposerBanner } from "./ComposerBanner";
 import { ESCAPE_LAYER_SELECTOR } from "./composerFocusRedirect";
 import ChatMarkdown from "../ChatMarkdown";
 
-export interface QuestionAsker {
-  readonly heading: ReactNode;
-  /** What the heading row ends in. */
-  readonly status: ReactNode;
-  /** Under the options; the composer's own button answers this thread, not that one. */
-  readonly footer: ReactNode;
-}
-
 interface PendingUserInputPanelProps {
   embedded?: boolean;
-  /** For a question another thread asks: who asks, in place of the question's own heading. */
-  asker?: QuestionAsker;
   pendingUserInputs: PendingUserInput[];
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
@@ -54,11 +43,12 @@ interface PendingUserInputPanelProps {
   onToggleOption: (questionId: string, optionValue: string) => boolean;
   onAdvance: () => void;
   onDismiss: (requestId: RuntimeRequestId) => void;
+  /** False where a card around the question has a header of its own. */
+  showHeader?: boolean;
 }
 
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
   embedded = false,
-  asker,
   pendingUserInputs,
   cwd,
   threadRef,
@@ -69,6 +59,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   onToggleOption,
   onAdvance,
   onDismiss,
+  showHeader = true,
 }: PendingUserInputPanelProps) {
   if (pendingUserInputs.length === 0) return null;
   const activePrompt = pendingUserInputs[0];
@@ -78,7 +69,6 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
     <ComposerPendingUserInputCard
       key={activePrompt.requestId}
       embedded={embedded}
-      asker={asker}
       prompt={activePrompt}
       cwd={cwd}
       threadRef={threadRef}
@@ -89,13 +79,13 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       onToggleOption={onToggleOption}
       onAdvance={onAdvance}
       onDismiss={onDismiss}
+      showHeader={showHeader}
     />
   );
 });
 
 const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard({
   embedded,
-  asker,
   prompt,
   cwd,
   threadRef,
@@ -106,9 +96,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onToggleOption,
   onAdvance,
   onDismiss,
+  showHeader,
 }: {
   embedded: boolean;
-  asker: QuestionAsker | undefined;
   prompt: PendingUserInput;
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
@@ -119,6 +109,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onToggleOption: (questionId: string, optionValue: string) => boolean;
   onAdvance: () => void;
   onDismiss: (requestId: RuntimeRequestId) => void;
+  showHeader: boolean;
 }) {
   const gt = useGT();
   // Message-mode requests remain answerable after their provider turn ends.
@@ -284,18 +275,18 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         setCollapsedQuestionId(open ? null : activeQuestion.id);
       }}
     >
-      <CollapsibleTrigger
-        render={<ComposerBanner.Row render={<button type="button" />} />}
-        title={
-          isCollapsed
-            ? gt`Show the question and its options`
-            : gt`Hide the question and its options`
-        }
-        data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
-        className="px-4 py-1.5"
-      >
-        <ComposerBanner.Content>
-          {asker?.heading ?? (
+      {showHeader ? (
+        <CollapsibleTrigger
+          render={<ComposerBanner.Row render={<button type="button" />} />}
+          title={
+            isCollapsed
+              ? gt`Show the question and its options`
+              : gt`Hide the question and its options`
+          }
+          data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
+          className="px-4 py-1.5"
+        >
+          <ComposerBanner.Content>
             <span
               className={cn(
                 "min-w-0 text-muted-foreground",
@@ -305,49 +296,48 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             >
               {activeQuestion.header}
             </span>
-          )}
-          {isCollapsed ? (
-            <>
-              <ComposerBanner.Separator />
-              <span
-                className={cn("min-w-0 flex-1 truncate text-secondary-label", questionTextAlign)}
-                dir={markdownProseDirection(activeQuestion.question)}
-              >
-                {activeQuestion.question}
-              </span>
-            </>
-          ) : null}
-        </ComposerBanner.Content>
-        <ComposerBanner.Actions className="gap-0">
-          {asker?.status}
-          {prompt.questions.length > 1 ? (
-            <ComposerBanner.Count>
-              {questionIndex + 1}/{prompt.questions.length}
-            </ComposerBanner.Count>
-          ) : null}
-          <ComposerBanner.ToggleIcon expanded={!isCollapsed} />
-          {prompt.dismissible ? (
-            <ComposerBanner.Dismiss
-              render={<span role="button" tabIndex={0} />}
-              aria-label={gt`Dismiss question without answering`}
-              title={gt`Dismiss question without answering`}
-              disabled={isResponding}
-              data-pending-user-input-dismiss
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                onDismiss(prompt.requestId);
-              }}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" && event.key !== " ") return;
-                event.preventDefault();
-                event.stopPropagation();
-                onDismiss(prompt.requestId);
-              }}
-            />
-          ) : null}
-        </ComposerBanner.Actions>
-      </CollapsibleTrigger>
+            {isCollapsed ? (
+              <>
+                <ComposerBanner.Separator />
+                <span
+                  className={cn("min-w-0 flex-1 truncate text-secondary-label", questionTextAlign)}
+                  dir={markdownProseDirection(activeQuestion.question)}
+                >
+                  {activeQuestion.question}
+                </span>
+              </>
+            ) : null}
+          </ComposerBanner.Content>
+          <ComposerBanner.Actions className="gap-0">
+            {prompt.questions.length > 1 ? (
+              <ComposerBanner.Count>
+                {questionIndex + 1}/{prompt.questions.length}
+              </ComposerBanner.Count>
+            ) : null}
+            <ComposerBanner.ToggleIcon expanded={!isCollapsed} />
+            {prompt.dismissible ? (
+              <ComposerBanner.Dismiss
+                render={<span role="button" tabIndex={0} />}
+                aria-label={gt`Dismiss question without answering`}
+                title={gt`Dismiss question without answering`}
+                disabled={isResponding}
+                data-pending-user-input-dismiss
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onDismiss(prompt.requestId);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onDismiss(prompt.requestId);
+                }}
+              />
+            ) : null}
+          </ComposerBanner.Actions>
+        </CollapsibleTrigger>
+      ) : null}
       <CollapsiblePanel>
         {/* A new question starts at the top, not at the previous question's scroll offset. */}
         <ComposerBanner.ScrollGroup key={activeQuestion.id}>
@@ -452,7 +442,6 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             </ComposerBanner.Body>
           </ComposerBanner.Scroll>
         </ComposerBanner.ScrollGroup>
-        {asker?.footer}
       </CollapsiblePanel>
     </Collapsible>
   );

@@ -3,7 +3,6 @@ import {
   HANDOFF_LINK_DEFAULT_ACCESS,
   handoffLinkCandidates,
   handoffRequestDisplay,
-  handoffRequestWording,
   type HandoffRequestItem,
   handoffRequestTarget,
 } from "@t3tools/client-runtime/handoff-request";
@@ -35,6 +34,7 @@ import { useHandoffProject } from "./useHandoffProject";
 import { WorkLogRow } from "./WorkLog";
 
 const TITLE = msg("Move this thread");
+const PROJECT_TITLE = msg("Continue on another machine");
 
 /** An agent's ask to move its thread: the user picks the machine and moves it, or declines. */
 export function HandoffRequestCard(props: {
@@ -63,7 +63,7 @@ export function HandoffRequestCard(props: {
       icon={<Icon className="size-3.5 text-icon-muted" aria-hidden />}
       label={
         <>
-          {handoffRequestWording(props.item, m).title} · {display.label}
+          {m(move === undefined ? TITLE : PROJECT_TITLE)} · {display.label}
         </>
       }
     />

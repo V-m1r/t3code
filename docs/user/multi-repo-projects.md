@@ -33,7 +33,8 @@ In the **New thread** list, clicking a name still starts a thread there at once,
 - **Find it in the sidebar.** Each project is a group at the top. Its heading opens the main thread and says where the work stands, such as "Search fixed, waiting on CI". Under it are the threads that need you, then the ones that failed, the ones that are working, and up to three that are ready for review. One line stands for the rest and says how many of those are still to review. Threads outside these projects are listed below. Fold a group to see only how many threads need you, failed, work, or wait for review.
 - **Hear back.** The conversation keeps you posted on every thread in the project, including the ones you start or write to yourself: what came of it, what went wrong, and what is waiting on you. It also hears about threads it started in another project or on a linked machine. A failure, or work it handed out itself, reaches it at once; other threads once they have been quiet for five minutes.
 - **See how each thread ended.** A thread that finishes, fails or is stopped shows in the main thread as a card, with what the main thread says about it. The card opens the thread or its pull request. While the thread runs again, the card says so and can stop it.
-- **Answer in place.** When a thread asks something, its question sits above the message box of the main thread. Pick an answer there and the thread carries on. With several questions at once, **Back** returns to the one before. What you type in the box goes to the main thread instead. Approvals work the same way: read what the thread wants to do, then approve or decline it there. So do the cards for a secret or a machine to link. A question without choices opens its thread.
+- **Answer in place.** When a thread asks something, its question sits above the message box of the main thread. Pick an answer or type your own in the card, and the thread carries on. With several questions at once, the card counts them and **Back** returns to the one before. Press a question's title to open its thread, or the arrow to fold the card. What you type in the message box goes to the main thread instead.
+- **Approve in place.** Approvals work the same way: read what the thread wants to do, then approve or decline it there. So do the cards for a secret or a machine to link. These are for you alone, so the main thread is not told about them.
 - **Threads see their pull requests through.** A thread that opens a pull request watches it, fixes failed checks, and answers reviews by itself. The main thread hears when it is ready or stuck, not about every check. After two rounds of review fixes, or when a fix goes beyond what you asked for, the thread stops, says how big the change has become, and asks you. It does not merge, deploy or push to someone else's branch without your yes.
 - **Follow the threads.** The thread details card says what each thread is doing now: its current task, or else the last thing it said or ran. Click one to read along or answer it beside the conversation.
 - **Follow the pull requests.** The card shows three of the project's pull requests, open ones first and then the newest. The line below them opens the rest, and says how many of those are open, have failing checks, or have conflicts. Pull requests on older settled threads are listed once those threads have loaded. A thread settles on its own once its pull requests are merged.
@@ -43,7 +44,18 @@ In the **New thread** list, clicking a name still starts a thread there at once,
 - **Tidy up.** Right-click the heading and choose **Settle finished threads**. The main thread itself cannot be settled or snoozed.
 - **Use a machine with another T3 Code version.** A server that cannot run a project from one conversation still groups its repositories, and clicking the heading starts a new thread. An older server does not say what a thread is doing now, and its threads cannot move into a project without losing their folder, so **Move to project** does not offer one.
 
-The main thread and the groups are on web and desktop. On mobile, a project's threads list like any others.
+The groups and the thread details card are on web and desktop.
+
+### On your phone
+
+The official T3 Code app shows a project as one chat, its main thread, with the line that says where the work stands. On iOS it needs version 2.6.4 or later. Open the app twice if it was not opened since January 2, 2027: it then loads what it needs by itself. Nothing has to be switched on.
+
+- **Write to the main thread** as on your computer. Its replies arrive whole instead of word by word.
+- **Answer and approve** in the main thread. A question can take up to half a minute to appear there, because the phone gives the main thread the first go.
+- **See the threads:** open the Git menu in the main thread and choose **Threads**. Open one to read along or write in it. **Ask the captain** there leads back to the main thread, which the app calls a captain.
+- **Remove** takes a thread out of the project, back to where it was before. One that began in the project stays.
+- Settled and snoozed threads are in the app's own lists. So are threads that run on another machine than the main thread.
+- Making a project, its repositories and instructions, and moving a project to another machine need the web or desktop app.
 
 ## Run a project on two machines
 

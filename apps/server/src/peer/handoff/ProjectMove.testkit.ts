@@ -42,6 +42,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as OrchestrationEventStore from "../../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProjectCopies from "../../project/ProjectCopies.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -266,7 +267,9 @@ const bootMachine = (options: MachineOptions, held: Ref.Ref<ReadonlySet<string>>
     yield* services.moves.start_();
     yield* ProjectHomeReactor.ProjectHomeReactor.pipe(
       Effect.flatMap((reactor) => reactor.start()),
-      Effect.provide(ProjectHomeReactor.layer.pipe(Layer.fresh)),
+      Effect.provide(
+        ProjectHomeReactor.layer.pipe(Layer.provide(OrchestrationEventStore.layer), Layer.fresh),
+      ),
       Effect.provideContext(context),
     );
     return services;

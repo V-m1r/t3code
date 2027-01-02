@@ -1,8 +1,9 @@
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import type { ThreadCaptain } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 
 /** Claude Code asks a silent turn for a visible reply, and its placeholder for none comes back. */
-export const NO_REPLY_TEXT = "No response requested.";
+const NO_REPLY_TEXT = "No response requested.";
 
 export const isSilentReply = (text: string): boolean => ["", NO_REPLY_TEXT].includes(text.trim());
 
@@ -23,3 +24,18 @@ export const joinsRepositories = (project: {
 }): boolean =>
   project.homeThreadId != null ||
   (project.repositoryIdentity == null && addedProjectFolders(project).length > 0);
+
+/** Starts the id of a main thread's reply as official apps read it. Web and desktop show the reply itself. */
+export const PROJECT_REPLY_ITEM_PREFIX = "turn-item:project-reply:";
+
+export const isProjectReplyItem = (item: { readonly id: string }): boolean =>
+  item.id.startsWith(PROJECT_REPLY_ITEM_PREFIX);
+
+/**
+ * The captain a thread is, unless it is the main thread of a project. That one is stored as a
+ * captain too, and still replies, takes messages and uses its tools as any thread does.
+ */
+export const ordinaryCaptain = (thread: {
+  readonly captain?: ThreadCaptain | null | undefined;
+}): ThreadCaptain | null =>
+  thread.captain == null || thread.captain.project === true ? null : thread.captain;

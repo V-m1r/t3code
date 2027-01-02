@@ -31,7 +31,10 @@ import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { openSideThread } from "../../lib/sideChatPane";
 import { cn } from "../../lib/utils";
 import { useConnectedEnvironmentIds } from "../../state/environments";
-import { useProjectSettledPages, useUnloadedSettledCounts } from "../../state/olderSettledShelf";
+import {
+  useProjectSettledPages,
+  useUnloadedSettledCounts,
+} from "../../state/projectSettledThreads";
 import { textDirection } from "../../textDirection";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { ProjectMachineIcon } from "../projectHome/ProjectMachine";

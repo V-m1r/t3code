@@ -1,11 +1,7 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import {
-  isDelegatedAppThread,
-  isListedThreadLineage,
-  OrchestrationV2AppThread,
-} from "@t3tools/contracts/orchestrationV2";
+import { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isRuntimeModeAbove, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
@@ -17,11 +13,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import { makeReadProjectPolicy } from "./projectPolicy.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-import { readProjectPromptHistory } from "./projectPromptHistory.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
@@ -144,8 +141,8 @@ export const layerFromProjectStore: Layer.Layer<
 > = Layer.effect(
   RuntimePolicyV2,
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
     const projects = yield* ProjectStore.ProjectStoreV2;
+    const readProjectPolicy = yield* makeReadProjectPolicy;
     const agentEnvironment = yield* AgentSourceControlEnvironment.AgentSourceControlEnvironment;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -153,6 +150,7 @@ export const layerFromProjectStore: Layer.Layer<
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const { managedPolicy } = serverSettings;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
+    const windows = yield* HostProcess.isWindows;
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
@@ -161,17 +159,31 @@ export const layerFromProjectStore: Layer.Layer<
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        const resolveError = (cause: unknown) =>
-          new RuntimePolicyResolveError({
-            projectId: input.thread.projectId,
-            providerInstanceId: input.modelSelection.instanceId,
-            cause,
-          });
-        const project = Option.getOrUndefined(
-          yield* projects.get(input.thread.projectId).pipe(Effect.mapError(resolveError)),
-        );
-        const cwd = input.thread.worktreePath ?? project?.workspaceRoot;
-        if (cwd === undefined) return yield* resolveError("Project not found.");
+        const cwd =
+          input.thread.worktreePath ??
+          (yield* projects.get(input.thread.projectId).pipe(
+            Effect.mapError(
+              (cause) =>
+                new RuntimePolicyResolveError({
+                  projectId: input.thread.projectId,
+                  providerInstanceId: input.modelSelection.instanceId,
+                  cause,
+                }),
+            ),
+            Effect.flatMap(
+              Option.match({
+                onNone: () =>
+                  Effect.fail(
+                    new RuntimePolicyResolveError({
+                      projectId: input.thread.projectId,
+                      providerInstanceId: input.modelSelection.instanceId,
+                      cause: "Project not found.",
+                    }),
+                  ),
+                onSome: (project) => Effect.succeed(project.workspaceRoot),
+              }),
+            ),
+          ));
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
@@ -197,7 +209,11 @@ export const layerFromProjectStore: Layer.Layer<
         const readEnvironment = serverSettings.getSettings.pipe(
           Effect.map((settings) =>
             (settings.providerInstances[input.modelSelection.instanceId]?.environment ?? []).some(
-              (variable) => variable.name === "GH_TOKEN" || variable.name === "GITHUB_TOKEN",
+              (variable) => {
+                // Windows reads variable names without regard to case.
+                const name = windows ? variable.name.toUpperCase() : variable.name;
+                return name === "GH_TOKEN" || name === "GITHUB_TOKEN";
+              },
             ),
           ),
           Effect.orElseSucceed(() => false),
@@ -208,46 +224,23 @@ export const layerFromProjectStore: Layer.Layer<
         const [workspace, environment] = yield* Effect.all([readWorkspace, readEnvironment], {
           concurrency: 2,
         });
-        const isHome = project?.homeThreadId === input.thread.id;
-        const hasHome =
-          !isHome &&
-          project !== undefined &&
-          (project.homeThreadId !== null ||
-            project.copies.some((copy) => copy.homeThreadId !== null)) &&
-          // A delegated task answers the thread that started it.
-          isListedThreadLineage(input.thread.lineage) &&
-          !isDelegatedAppThread(input.thread);
-        const hasInstructions = project !== undefined && project.instructions.trim() !== "";
-        const before = yield* readProjectPromptHistory(input.thread).pipe(
-          Effect.provideService(SqlClient.SqlClient, sql),
-          Effect.mapError(resolveError),
+        const project = yield* readProjectPolicy(input.thread).pipe(
+          Effect.mapError(
+            (cause) =>
+              new RuntimePolicyResolveError({
+                projectId: input.thread.projectId,
+                providerInstanceId: input.modelSelection.instanceId,
+                cause,
+              }),
+          ),
         );
-        const wasHome = !isHome && before.wasHome;
-        const { instructionsChanged } = before;
-        const projectContext =
-          project !== undefined &&
-          (isHome || hasHome || hasInstructions || wasHome || instructionsChanged)
-            ? {
-                title: project.title,
-                instructions: project.instructions,
-                isHome,
-                ...(hasHome ? { hasHome } : {}),
-                ...(isHome && project.copies.length > 0 ? { copies: project.copies } : {}),
-                ...(wasHome ? { wasHome } : {}),
-                ...(instructionsChanged ? { instructionsChanged } : {}),
-              }
-            : undefined;
         return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           ...policy,
-          ...(projectContext === undefined && (workspace?.folders.length ?? 0) === 0
-            ? {}
-            : {
-                workspace: {
-                  folders: workspace?.folders ?? [],
-                  extraRoots: workspace?.extraRoots ?? [],
-                  ...(projectContext === undefined ? {} : { project: projectContext }),
-                },
-              }),
+          ...(project === undefined
+            ? workspace === undefined || workspace.folders.length === 0
+              ? {}
+              : { workspace }
+            : { workspace: { folders: [], extraRoots: [], ...workspace, project } }),
           ...(Object.keys(environment).length === 0 ? {} : { environment }),
         });
       }),

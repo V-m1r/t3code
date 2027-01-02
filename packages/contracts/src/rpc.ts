@@ -23,6 +23,9 @@ import {
   McpAppUpdateModelContextInput,
 } from "./mcpApps.ts";
 import {
+  CaptainLinkedThreadError,
+  CaptainLinkedThreadInput,
+  CaptainLinkedThreadResult,
   PeerLink,
   PeerLinkClientPairingInput,
   PeerLinkLinkPairingInput,
@@ -49,7 +52,6 @@ import {
   ChatGptHandoffState,
 } from "./providerSetup.ts";
 import * as Schema from "effect/Schema";
-import * as Struct from "effect/Struct";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
@@ -348,16 +350,7 @@ import {
   ProjectWriteFileInput,
   ProjectWriteFileResult,
 } from "./project.ts";
-import {
-  ProjectCopyAddInput,
-  ProjectDestination,
-  ProjectDestinationInput,
-  ProjectMovePlan,
-  ProjectMovePlanInput,
-  ProjectMoveRecord,
-  ProjectMoveRefInput,
-  ProjectMoveStartInput,
-} from "./projectMove.ts";
+import { PROJECT_HUB_WS_METHODS, ProjectHubRpcGroup } from "./projectHubRpc.ts";
 import {
   TerminalAttachInput,
   TerminalObserveInput,
@@ -558,6 +551,7 @@ import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
+  ...PROJECT_HUB_WS_METHODS,
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -685,16 +679,7 @@ export const WS_METHODS = {
   threadHandoffStart: "threadHandoff.start",
   threadHandoffCancel: "threadHandoff.cancel",
   threadHandoffAdopt: "threadHandoff.adopt",
-
-  // Moving a project of several repositories between machines
-  projectMovePlan: "projectMove.plan",
-  projectMoveDestination: "projectMove.destination",
-  projectMovePrepare: "projectMove.prepare",
-  projectMoveStart: "projectMove.start",
-  projectMoveRetry: "projectMove.retry",
-  projectMoveCancel: "projectMove.cancel",
-  projectMoveAddCopy: "projectMove.addCopy",
-  projectMoveReleaseHome: "projectMove.releaseHome",
+  captainsMoveLinkedThread: "captains.moveLinkedThread",
   peerLinksLink: "peerLinks.link",
   peerLinksUnlink: "peerLinks.unlink",
   peerLinksAnswerRequest: "peerLinks.answerRequest",
@@ -834,7 +819,6 @@ export const WS_METHODS = {
   projectCloneCancel: "projectClone.cancel",
   projectCloneRetry: "projectClone.retry",
   subscribeProjectClones: "subscribeProjectClones",
-  subscribeProjectActivity: "subscribeProjectActivity",
 
   subscribeVcsStatus: "subscribeVcsStatus",
   subscribeVcsBranch: "subscribeVcsBranch",
@@ -1149,54 +1133,10 @@ const WsThreadHandoffAdoptRpc = Rpc.make(WS_METHODS.threadHandoffAdopt, {
   error: Schema.Union([ThreadHandoffError, EnvironmentAuthorizationError]),
 });
 
-const ProjectMoveRpcError = Schema.Union([ThreadHandoffError, EnvironmentAuthorizationError]);
-
-/** What moving a project would do. Only reads. */
-const WsProjectMovePlanRpc = Rpc.make(WS_METHODS.projectMovePlan, {
-  payload: ProjectMovePlanInput,
-  success: ProjectMovePlan,
-  error: ProjectMoveRpcError,
-});
-/** Asks this machine, as the destination, what it has for a project. Only reads. */
-const WsProjectMoveDestinationRpc = Rpc.make(WS_METHODS.projectMoveDestination, {
-  payload: ProjectDestinationInput,
-  success: ProjectDestination,
-  error: ProjectMoveRpcError,
-});
-/** Clones the repositories this machine lacks. Asked again until none is cloning. */
-const WsProjectMovePrepareRpc = Rpc.make(WS_METHODS.projectMovePrepare, {
-  payload: ProjectDestinationInput.mapFields(Struct.pick(["repositories"])),
-  success: ProjectDestination,
-  error: ProjectMoveRpcError,
-});
-const WsProjectMoveStartRpc = Rpc.make(WS_METHODS.projectMoveStart, {
-  payload: ProjectMoveStartInput,
-  success: ProjectMoveRecord,
-  error: ProjectMoveRpcError,
-});
-/** Tries a move that failed before anything left again. */
-const WsProjectMoveRetryRpc = Rpc.make(WS_METHODS.projectMoveRetry, {
-  payload: ProjectMoveRefInput,
-  success: ProjectMoveRecord,
-  error: ProjectMoveRpcError,
-});
-/** Stops a move: what has not left yet stays. */
-const WsProjectMoveCancelRpc = Rpc.make(WS_METHODS.projectMoveCancel, {
-  payload: ProjectMoveRefInput,
-  success: ProjectMoveRecord,
-  error: ProjectMoveRpcError,
-});
-/** Gives a project a copy on a linked machine, without moving anything. Asked until it is ready. */
-const WsProjectMoveAddCopyRpc = Rpc.make(WS_METHODS.projectMoveAddCopy, {
-  payload: ProjectCopyAddInput,
-  success: ProjectDestination,
-  error: ProjectMoveRpcError,
-});
-/** Lets a project have a main thread here again, once the machine that had it says it is gone. */
-const WsProjectMoveReleaseHomeRpc = Rpc.make(WS_METHODS.projectMoveReleaseHome, {
-  payload: Schema.Struct({ projectId: ProjectId }),
-  success: Schema.Struct({}),
-  error: ProjectMoveRpcError,
+const WsCaptainsMoveLinkedThreadRpc = Rpc.make(WS_METHODS.captainsMoveLinkedThread, {
+  payload: CaptainLinkedThreadInput,
+  success: CaptainLinkedThreadResult,
+  error: Schema.Union([CaptainLinkedThreadError, EnvironmentAuthorizationError]),
 });
 
 const WsServerReclaimDatabaseSpaceRpc = Rpc.make(WS_METHODS.serverReclaimDatabaseSpace, {
@@ -1976,8 +1916,6 @@ const WsProjectsCreateFromThreadRpc = Rpc.make(WS_METHODS.projectsCreateFromThre
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
 });
 
-export const PROJECT_THREAD_ACTIVITY_MAX_LENGTH = 120;
-
 export const ThreadWorkspaceDestination = Schema.Union([
   Schema.Struct({ type: Schema.Literal("project"), projectId: ProjectId }),
   Schema.Struct({ type: Schema.Literal("scratch") }),
@@ -1998,20 +1936,6 @@ const WsThreadsMoveWorkspaceRpc = Rpc.make(WS_METHODS.threadsMoveWorkspace, {
     addedFolders: Schema.optional(Schema.Array(NonBlankString)),
   }),
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
-});
-
-/** What one working thread does right now, in a few words. */
-export const ProjectThreadActivity = Schema.Struct({
-  threadId: ThreadId,
-  text: Schema.String.check(Schema.isMaxLength(PROJECT_THREAD_ACTIVITY_MAX_LENGTH)),
-});
-export type ProjectThreadActivity = typeof ProjectThreadActivity.Type;
-
-const WsSubscribeProjectActivityRpc = Rpc.make(WS_METHODS.subscribeProjectActivity, {
-  payload: Schema.Struct({ projectId: ProjectId }),
-  success: Schema.Array(ProjectThreadActivity),
-  error: EnvironmentAuthorizationError,
-  stream: true,
 });
 
 const WsShellOpenInEditorRpc = Rpc.make(WS_METHODS.shellOpenInEditor, {
@@ -2705,7 +2629,8 @@ export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerCon
     /** Send checkedAt-only provider and usage-limit polls as `checkStampsUpdated`; older clients reject the event type. */
     checkStampDeltas: Schema.optional(Schema.Boolean),
     /**
-     * Digest from `serverConfigSnapshotDigest` of the `ServerConfig` this client already holds.
+     * Digest from `serverConfigSnapshotDigest` of the `ServerConfig` this client already holds,
+     * or the `configDigest` that came with it.
      * When it matches, the server replies with `snapshotUnchanged` instead of resending the
      * snapshot; older servers ignore it and send the full snapshot.
      */
@@ -2961,16 +2886,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksNamesRpc,
   WsThreadHandoffOptionsRpc,
   WsThreadHandoffStartRpc,
+  WsCaptainsMoveLinkedThreadRpc,
   WsThreadHandoffCancelRpc,
   WsThreadHandoffAdoptRpc,
-  WsProjectMovePlanRpc,
-  WsProjectMoveDestinationRpc,
-  WsProjectMovePrepareRpc,
-  WsProjectMoveStartRpc,
-  WsProjectMoveRetryRpc,
-  WsProjectMoveCancelRpc,
-  WsProjectMoveAddCopyRpc,
-  WsProjectMoveReleaseHomeRpc,
   WsPeerLinksLinkRpc,
   WsPeerLinksUnlinkRpc,
   WsPeerLinksAnswerRequestRpc,
@@ -3094,7 +3012,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsCreateNewRpc,
   WsProjectsCreateFromThreadRpc,
   WsThreadsMoveWorkspaceRpc,
-  WsSubscribeProjectActivityRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
   WsShellOpenInEditorRpc,
@@ -3201,4 +3118,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
-).middleware(RpcScopeAuthorization);
+)
+  .merge(ProjectHubRpcGroup)
+  .middleware(RpcScopeAuthorization);

@@ -57,7 +57,7 @@ import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import { isPeerTransportFailure } from "../PeerMcpClient.ts";
 import * as HandoffGit from "./HandoffGit.ts";
-import * as HandoffScratch from "./HandoffScratch.ts";
+import * as HandoffFiles from "./projectHandoffFiles.ts";
 import * as ProjectMoveStore from "./ProjectMoveStore.ts";
 import {
   backgroundOf,
@@ -292,7 +292,7 @@ const make = Effect.gen(function* () {
   });
 
   const projectFiles = (project: Project, repositories: ReadonlyArray<string>) =>
-    HandoffScratch.projectFiles(project.workspaceRoot, repositories).pipe(
+    HandoffFiles.projectFiles(project.workspaceRoot, repositories).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );

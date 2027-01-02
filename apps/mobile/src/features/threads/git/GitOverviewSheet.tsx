@@ -6,7 +6,6 @@ import {
   getGitActionDisabledReason,
   requiresDefaultBranchConfirmation,
 } from "@t3tools/client-runtime/state/vcs";
-import { addedProjectFolders } from "@t3tools/shared/projectHome";
 import type { ThreadRepositorySection } from "@t3tools/client-runtime/state/thread-repositories";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -495,7 +494,6 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
           threadCwd={selectedThreadCwd}
           taskFolder={taskFolder}
           reachesTracked={reachesTracked}
-          added={addedProjectFolders(selectedThreadProject)}
           onTaskFolderChange={taskFolderQuery.refresh}
           explainsEmpty={!isRepo}
           onOpen={openRepository}

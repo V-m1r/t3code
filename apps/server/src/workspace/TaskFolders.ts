@@ -68,6 +68,7 @@ import {
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
+import { makeReceive, type ReceiveTaskFolder } from "./receiveTaskFolder.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
@@ -212,28 +213,8 @@ export class TaskFolders extends Context.Service<
       },
       TaskFolderError
     >;
-    /**
-     * A task folder for a thread that arrives from another machine: `apply` makes each checkout at
-     * the path it is given, from what that machine sent. A failure removes what this call created.
-     */
-    readonly receive: <E>(input: {
-      readonly projectId: ProjectId;
-      /** Only names the folder: every repository arrives on the branch it left on. */
-      readonly name: string;
-      readonly repositories: ReadonlyArray<{
-        readonly path: string;
-        readonly name: string;
-        readonly apply: (
-          worktreePath: string,
-        ) => Effect.Effect<
-          { readonly worktreePath: string; readonly undo: Effect.Effect<void> },
-          E
-        >;
-      }>;
-    }) => Effect.Effect<
-      { readonly taskFolder: TaskFolder; readonly undo: Effect.Effect<void> },
-      TaskFolderError | E
-    >;
+    /** See `receiveTaskFolder.ts`. */
+    readonly receive: ReceiveTaskFolder;
     /**
      * The worktree an existing thread asks for in its project folder: a task folder with the
      * default repositories when the project there tracks Git folders. Null otherwise, and for a
@@ -1780,85 +1761,6 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const receive: TaskFolders["Service"]["receive"] = Effect.fn("TaskFolders.receive")(
-    function* (input) {
-      const taskPlan = yield* plan({
-        projectId: input.projectId,
-        repositories: input.repositories.map((repository) => ({ path: repository.path })),
-      });
-      if (taskPlan === null || taskPlan.projectIsRepository) {
-        return yield* new TaskFolderError({
-          operation: "create",
-          detail: "The project here does not join these repositories.",
-        });
-      }
-      if (taskPlan.laysOutFolder) {
-        return yield* new TaskFolderError({
-          operation: "create",
-          detail: `The project here lays out its worktrees with its own command (worktreeLayout in ${T3_PROJECT_FILE_NAME}), which cannot take in work from another machine.`,
-        });
-      }
-      const root = yield* allocateRoot(taskPlan, input.name);
-      failedCreations.delete(root);
-      const empty: TaskFolder = {
-        root,
-        projectId: taskPlan.projectId,
-        projectRoot: taskPlan.projectRoot,
-        anchor: taskPlan.anchor,
-        projectPath: path.join(root, path.relative(taskPlan.anchor, taskPlan.projectRoot)),
-        projectIsWorktree: false,
-        repositories: [],
-      };
-      const created: TaskFolderRepository[] = [];
-      const undos: Array<Effect.Effect<void>> = [];
-      const undo = Effect.suspend(() =>
-        Effect.forEach(undos.splice(0).toReversed(), (step) => step, { discard: true }),
-      ).pipe(
-        // What an undo could not remove stays recorded, so storage cleanup still knows it.
-        Effect.andThen(
-          Effect.filter(created, (repository) => exists(repository.worktreePath)).pipe(
-            Effect.flatMap((left) =>
-              removeLocked(
-                { ...empty, repositories: left },
-                { force: true, forget: true, projectCommands: "request-not-permitted" },
-              ),
-            ),
-          ),
-        ),
-        Effect.ignoreCause({ log: true }),
-      );
-      return yield* Effect.gen(function* () {
-        // Recorded before any checkout, so an interrupted arrival is still found and removed.
-        yield* store.put(empty);
-        yield* linkFolder(
-          taskPlan.projectRoot,
-          empty.projectPath,
-          taskPlan.trackedRepositories,
-        ).pipe(Effect.mapError(fail("create", "Could not link the project's folder")));
-        // Outer repositories first: one can hold another.
-        for (const repository of input.repositories.toSorted(
-          (left, right) => depth(left.path) - depth(right.path),
-        )) {
-          const worktreePath = mapped(empty, repository.path);
-          yield* fileSystem
-            .makeDirectory(path.dirname(worktreePath), { recursive: true })
-            .pipe(Effect.mapError(fail("create", "Could not make the thread's folder")));
-          const applied = yield* repository.apply(worktreePath);
-          undos.push(applied.undo);
-          if (applied.worktreePath !== worktreePath) {
-            return yield* new TaskFolderError({
-              operation: "create",
-              detail: `Something is already where the ${repository.name} checkout belongs.`,
-            });
-          }
-          created.push({ repositoryPath: repository.path, worktreePath, name: repository.name });
-          yield* store.put({ ...empty, repositories: [...created] });
-        }
-        return { taskFolder: { ...empty, repositories: [...created] }, undo };
-      }).pipe(Effect.onError(() => undo));
-    },
-  );
-
   /** The project's setting for where new worktrees start. */
   const startsFromOrigin = (operation: TaskFolderError["operation"], projectId: ProjectId) =>
     settings.getSettings.pipe(
@@ -2388,7 +2290,25 @@ const make = Effect.gen(function* () {
   return TaskFolders.of({
     plan,
     create,
-    receive,
+    receive: makeReceive({
+      plan,
+      allocateRoot: (taskPlan, name) =>
+        allocateRoot(taskPlan, name).pipe(
+          Effect.tap((root) => Effect.sync(() => failedCreations.delete(root))),
+        ),
+      linkFolder,
+      mapped,
+      remove: (taskFolder) =>
+        removeLocked(taskFolder, {
+          force: true,
+          forget: true,
+          projectCommands: "request-not-permitted",
+        }),
+      fail: (prefix) => fail("create", prefix),
+      store,
+      fileSystem,
+      path,
+    }),
     createForProjectFolder,
     addRepository,
     find: store.findContaining,

@@ -30,11 +30,7 @@ import {
   type AddProjectRemoteSourceReadiness,
 } from "@t3tools/client-runtime/operations/projects";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type {
-  EnvironmentMachineKind,
-  ScopedProjectRef,
-  ScopedThreadRef,
-} from "@t3tools/contracts/environment";
+import type { ScopedThreadRef, EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import type { FilesystemBrowseEntry } from "@t3tools/contracts/filesystem";
 import {
   type KeybindingCommand,
@@ -51,6 +47,7 @@ import type { MessageResolver } from "../i18n/messages";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import type { Project, SidebarThreadSummary, Thread } from "../types";
 import type { ProjectTick } from "./projectHome/ProjectTicks";
+import type { NewThreadListPreset } from "./projectHome/useNewThreadList";
 
 export const RECENT_THREAD_LIMIT = 12;
 export const ITEM_ICON_CLASS = "size-4 text-icon-muted";
@@ -95,16 +92,6 @@ export type SearchOverlayMode = "command" | "files" | "content";
 export interface WorkspaceFolderPickerTarget {
   readonly thread: ScopedThreadRef;
   readonly mode: "directory" | "project-directory";
-}
-
-/** What the New thread list starts with. */
-export interface NewThreadListPreset {
-  /** The unsent draft whose message moves to what is picked. */
-  readonly draftId?: DraftId;
-  /** A thread asked for a project of its own: what is ticked becomes one, and it moves there. */
-  readonly threadRef?: ScopedThreadRef;
-  /** The repository ticked from the start. */
-  readonly tickedProjectRef?: ScopedProjectRef;
 }
 
 export type CommandPaletteOpenIntent =
@@ -295,7 +282,7 @@ export interface CommandPaletteGroup {
   readonly value: string;
   readonly label: string;
   /** Said at the end of the label's line. */
-  readonly labelDetail?: string;
+  readonly labelDetail?: string | undefined;
   readonly items: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
 }
 
@@ -353,7 +340,7 @@ export type CommandPaletteRow =
       readonly kind: "label";
       readonly key: string;
       readonly label: string;
-      readonly detail?: string;
+      readonly detail?: string | undefined;
       readonly first: boolean;
     }
   | {
@@ -373,7 +360,7 @@ export function buildCommandPaletteRows(groups: ReadonlyArray<CommandPaletteGrou
         kind: "label",
         key: `group:${group.value}`,
         label: group.label,
-        ...(group.labelDetail === undefined ? {} : { detail: group.labelDetail }),
+        detail: group.labelDetail,
         first: rows.length === 0,
       });
     }
@@ -447,14 +434,14 @@ export function buildProjectActionItems(input: {
   runProject: (project: CommandPaletteProject) => Promise<void>;
   searchTerms?: (project: CommandPaletteProject) => ReadonlyArray<string>;
   renderDescription?: (project: CommandPaletteProject) => ReactNode;
+  renderTrailingContent?: (project: CommandPaletteProject) => ReactNode;
   shortcutCommand?: KeybindingCommand;
   pin?: (project: CommandPaletteProject) => CommandPaletteItemPin | null;
   /** Rows with a box keep their description on the title's line. */
-  tick?: (project: CommandPaletteProject) => ProjectTick | null;
+  tick?: ((project: CommandPaletteProject) => ProjectTick | null) | undefined;
 }): CommandPaletteActionItem[] {
   return input.projects.map((project) => {
     const pin = input.pin?.(project) ?? null;
-    const tick = input.tick?.(project);
     const pathTerm = projectSearchPathTerm(project.workspaceRoot);
     return {
       kind: "action",
@@ -467,11 +454,12 @@ export function buildProjectActionItems(input: {
       ],
       title: project.displayName,
       description: input.renderDescription?.(project) ?? project.workspaceRoot,
-      descriptionBelow: input.tick === undefined,
+      titleTrailingContent: input.renderTrailingContent?.(project),
+      descriptionBelow: true,
       icon: input.icon(project),
       ...(input.shortcutCommand !== undefined ? { shortcutCommand: input.shortcutCommand } : {}),
       ...(pin ? { pin } : {}),
-      ...(tick === undefined ? {} : { tick }),
+      ...(input.tick ? { tick: input.tick(project), descriptionBelow: false } : {}),
       run: async () => {
         await input.runProject(project);
       },
@@ -1043,4 +1031,26 @@ export function resolveCommandPaletteProject<TProject>(
   projectId: ProjectId | null,
 ) {
   return environmentId && projectId ? projects.get(`${environmentId}:${projectId}`) : undefined;
+}
+
+/**
+ * Where "No project" goes among the new-thread picker's real projects: at the
+ * scratch project's own place when it is pinned or current, else after the
+ * pinned projects and the first unpinned one.
+ */
+export function newThreadNoProjectIndex(
+  entries: ReadonlyArray<{
+    readonly isScratch: boolean;
+    readonly pinned: boolean;
+    readonly isPreferred: boolean;
+  }>,
+): number {
+  const projects = entries.filter((entry) => !entry.isScratch);
+  const scratchAt = entries.findIndex((entry) => entry.isScratch);
+  const scratch = entries[scratchAt];
+  if (scratch && (scratch.pinned || scratch.isPreferred)) {
+    return entries.slice(0, scratchAt).filter((entry) => !entry.isScratch).length;
+  }
+  const pinnedCount = projects.filter((entry) => entry.pinned).length;
+  return Math.min(pinnedCount + 1, projects.length);
 }

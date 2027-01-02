@@ -122,6 +122,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectMoveCancel]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectMoveAddCopy]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectMoveReleaseHome]: AuthOrchestrationOperateScope,
+  [WS_METHODS.captainsMoveLinkedThread]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
 } as const;

@@ -1,3 +1,4 @@
+import { captainMoveMenu, type ListedCaptain } from "@t3tools/client-runtime/state/captain";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import type { KeybindingCommand } from "@t3tools/contracts/keybindings";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
@@ -5,6 +6,7 @@ import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled"
 import { mSource, msg } from "gt-react";
 
 import type { MessageResolver } from "../i18n/messages";
+import { buildMoveMenuItems, type MoveMenuId } from "./projectHome/moveToProjectMenu";
 
 export type ThreadActionMenuId =
   | "find"
@@ -23,12 +25,16 @@ export type ThreadActionMenuId =
   | `snooze:${string}`
   | "unsnooze"
   | GroupMenuId
+  | "make-captain"
+  | "end-captain"
+  | CaptainMoveMenuId
   | "rename"
   | "regenerate-title"
   | "mark-unread"
   | "organize"
   | "hand-off"
   | "share-guest"
+  | "move-workspace"
   | MoveMenuId
   | "continue-elsewhere"
   | "copy"
@@ -42,12 +48,8 @@ export type ThreadActionMenuId =
 /** `group` opens the dialog. `group:<id>` joins that group. `groups` is the submenu itself. */
 export type GroupMenuId = "groups" | "group" | `group:${string}` | "ungroup";
 
-/** `move-project:<id>` moves there at once. The others ask which project first. */
-export type MoveMenuId =
-  | "move-project"
-  | `move-project:${string}`
-  | "move-new-project"
-  | "move-workspace";
+/** `captain:<id>` moves the thread there. `captains` is the submenu itself. */
+export type CaptainMoveMenuId = "captains" | `captain:${string}` | "leave-captain";
 
 export type DraftActionMenuId =
   | "copy"
@@ -121,6 +123,12 @@ export interface ThreadActionMenuState {
   /** False where no inline title editor is rendered, such as sidebar search results. */
   readonly canRename?: boolean;
   readonly grouped?: boolean;
+  /** Whether the thread is a captain. Omitted where it can neither become nor stop being one. */
+  readonly captain?: boolean | undefined;
+  /** The captains this thread can move to. */
+  readonly captains?: ReadonlyArray<ListedCaptain>;
+  /** A captain runs this thread and can give it back. */
+  readonly canLeaveCaptain?: boolean;
   /** The groups this thread can join. */
   readonly groups?: ReadonlyArray<ThreadGroup>;
   readonly branch: string | null;
@@ -148,8 +156,9 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
-  /** The projects of several repositories the thread can join. Absent when it cannot move. */
-  readonly moveTargets?: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  readonly canMoveWorkspace?: boolean;
+  /** The projects of several repositories the thread can join. Null when it cannot move. */
+  readonly moveTargets?: ReadonlyArray<{ readonly id: string; readonly title: string }> | null;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
@@ -170,8 +179,8 @@ export type SidebarThreadMenuState = Omit<
 };
 
 /**
- * Local navigation, read markers, and copying remain available to read-only clients. Move to project,
- * Organize and Hand off are only submenus; their children decide.
+ * Local navigation, read markers, and copying remain available to read-only clients. Organize and
+ * Hand off are only submenus; their children decide.
  */
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
   return ![
@@ -218,6 +227,55 @@ export function isThreadTriageAction(action: string): boolean {
   );
 }
 
+export function buildCaptainMoveItems(
+  captains: ReadonlyArray<ListedCaptain>,
+  resolve: MessageResolver,
+): ReadonlyArray<ContextMenuItem<CaptainMoveMenuId>> {
+  const menu = captainMoveMenu(captains, resolve);
+  if (menu === null) return [];
+  return [
+    {
+      id: menu.id,
+      label: menu.title,
+      icon: "ship-wheel",
+      ...(menu.choices.length === 0
+        ? {}
+        : { children: menu.choices.map(({ id, title }) => ({ id, label: title })) }),
+    },
+  ];
+}
+
+/** A captain's tools come with its session, so the role changes only between turns. */
+function captainMenuItems(
+  state: Pick<ThreadActionMenuState, "captain" | "captains" | "canLeaveCaptain" | "isRunning">,
+  resolve: MessageResolver,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  return [
+    ...buildCaptainMoveItems(state.captains ?? [], resolve),
+    ...(state.canLeaveCaptain
+      ? [
+          {
+            id: "leave-captain" as const,
+            label: resolve(msg("Remove from captain")),
+            icon: "ship-wheel",
+          },
+        ]
+      : []),
+    ...(state.captain === undefined
+      ? []
+      : [
+          {
+            id: state.captain ? ("end-captain" as const) : ("make-captain" as const),
+            label: state.captain
+              ? resolve(msg("Stop being captain"))
+              : resolve(msg("Make captain")),
+            icon: "ship-wheel",
+            disabled: state.isRunning,
+          },
+        ]),
+  ];
+}
+
 /** Lists the groups to join. With none to join, the entry opens the dialog for a new group. */
 export function buildGroupMenuItems(
   state: {
@@ -261,30 +319,6 @@ export function buildGroupMenuItems(
           },
         ]
       : []),
-  ];
-}
-
-/** A working thread keeps the entry: choosing a project says why it has to stop first. */
-function buildMoveMenuItems(
-  targets: ThreadActionMenuState["moveTargets"],
-  resolve: MessageResolver,
-): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
-  if (targets === undefined) return [];
-  return [
-    {
-      id: "move-project",
-      label: resolve(msg("Move to project")),
-      icon: "folder",
-      children: [
-        ...targets.map(({ id, title }) => ({ id: `move-project:${id}` as const, label: title })),
-        {
-          id: "move-new-project",
-          label: resolve(msg("New project…")),
-          separatorBefore: targets.length > 0,
-        },
-        { id: "move-workspace", label: resolve(msg("Another repository…")) },
-      ],
-    },
   ];
 }
 
@@ -471,6 +505,15 @@ export function buildSidebarThreadMenuItems(
             : []),
         ]
       : []),
+    ...(state.canMoveWorkspace
+      ? [
+          {
+            id: "move-workspace" as const,
+            label: resolve(msg("Move to project…")),
+            disabled: state.isRunning,
+          },
+        ]
+      : []),
     ...(state.canTurnIntoProject
       ? [
           {
@@ -523,6 +566,7 @@ export function buildSidebarThreadMenuItems(
         },
         organize,
       ),
+      ...captainMenuItems(state, resolve).map(({ icon: _icon, ...item }) => item),
     ],
     [
       ...(state.branch ? [newThreadOnBranchItem(state.branch, resolve)] : []),
@@ -637,6 +681,7 @@ export function buildThreadActionMenuItems(
     ...(state.grouped !== undefined
       ? buildGroupMenuItems({ grouped: state.grouped, groups: state.groups ?? [] }, resolve)
       : []),
+    ...captainMenuItems(state, resolve),
     {
       id: "rename",
       label: resolve(msg("Rename thread")),
@@ -661,6 +706,16 @@ export function buildThreadActionMenuItems(
       : []),
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
+      : []),
+    ...(state.canMoveWorkspace
+      ? [
+          {
+            id: "move-workspace" as const,
+            label: resolve(msg("Move to project…")),
+            icon: "folder",
+            disabled: state.isRunning,
+          },
+        ]
       : []),
     ...buildMoveMenuItems(state.moveTargets, resolve),
     ...(state.canContinueElsewhere

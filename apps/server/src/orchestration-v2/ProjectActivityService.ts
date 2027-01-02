@@ -2,7 +2,7 @@ import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   PROJECT_THREAD_ACTIVITY_MAX_LENGTH,
   type ProjectThreadActivity,
-} from "@t3tools/contracts/rpc";
+} from "@t3tools/contracts/projectHubRpc";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -122,8 +122,8 @@ const make = Effect.gen(function* () {
       FROM (
         SELECT item.rowid AS id, item.type, item.ordinal, item.payload_json
         FROM orchestration_v2_projection_turn_items item
-          INDEXED BY orchestration_v2_projection_turn_items_run_ordinal_idx
-        WHERE item.run_id = run.run_id
+          INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
+        WHERE item.run_id = run.run_id AND item.inline_work_output >= 0
           AND (
             item.type = 'command_execution'
             OR (item.type = 'assistant_message' AND item.status = 'completed')
@@ -141,7 +141,7 @@ const make = Effect.gen(function* () {
     LEFT JOIN orchestration_v2_projection_turn_items live ON live.rowid = (
       SELECT item.rowid
       FROM orchestration_v2_projection_turn_items item
-        INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+        INDEXED BY orchestration_v2_projection_turn_items_active_ordinal_idx
       WHERE item.thread_id = thread.thread_id AND item.run_id = run.run_id
         AND item.status IN ('pending', 'running', 'waiting')
         AND item.type IN (

@@ -1,8 +1,5 @@
-import { isProjectNameTaken, useJoinProjects } from "../hooks/useJoinProjects";
 import { NewThreadListFooter } from "./projectHome/NewThreadListFooter";
-import { useProjectTicks } from "./projectHome/ProjectTicks";
-import { useRunOn } from "./projectHome/useRunOn";
-import { joinedProjectName } from "@t3tools/client-runtime/state/project-setup";
+import { newJoinedProjectItem, useNewThreadList } from "./projectHome/useNewThreadList";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -94,6 +91,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlugIcon,
+  ShipWheelIcon,
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
@@ -172,8 +170,6 @@ import {
   useProjects,
   useServerConfigs,
   useThreadHasSubagents,
-  useJoinedProjectKeys,
-  readProject,
   waitForProject,
 } from "../state/entities";
 import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
@@ -283,6 +279,7 @@ import {
   sourceControlHostIcon,
 } from "./CommandPaletteAddProject";
 import { useCommandPaletteThreadActions } from "./CommandPaletteThreadActions";
+import { THREAD_ACTION_SHORTCUTS } from "./threadActionMenu.logic";
 import {
   CommandPaletteThreadQueryContext,
   useCommandPaletteThreadItems,
@@ -299,6 +296,7 @@ import {
   scrollCommandPaletteRowIntoView,
 } from "./CommandPaletteResults";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
+import { ProjectOfflineLabel } from "./ProjectEnvironmentBadge";
 import { Checkbox } from "./ui/checkbox";
 import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
@@ -328,6 +326,7 @@ import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
 const NEW_THREAD_IN_GROUP = "projects";
+const THREAD_ACTION_COMMANDS = new Set(Object.values(THREAD_ACTION_SHORTCUTS));
 const latestProjectOpen = new Map<DraftId | null, symbol>();
 
 /** The submenu an open intent starts in; its groups resolve while rendering. */
@@ -650,22 +649,14 @@ function OpenCommandPaletteDialog(props: {
   const [isCreatingNewProject, setIsCreatingNewProject] = useState(false);
   // State lags a render behind, so a repeated Enter could start a second create.
   const newProjectSubmittingRef = useRef(false);
-  // Opened from a draft, the project picked or added here is the draft's.
+  // "Add project" from a draft's project picker picks the new project for that draft.
   const [addProjectDraftId] = useState(() =>
-    props.openIntent?.kind === "add-project" || props.openIntent?.kind === "new-thread-in"
-      ? (props.openIntent.draftId ?? null)
-      : null,
+    props.openIntent && "draftId" in props.openIntent ? (props.openIntent.draftId ?? null) : null,
   );
-  const newThreadPreset = props.openIntent?.kind === "new-thread-in" ? props.openIntent : null;
-  // A thread asked for a project of its own, so this list only makes one and starts no thread.
-  const joiningThreadRef = newThreadPreset?.threadRef ?? null;
-  const ticks = useProjectTicks(() => {
-    const project = newThreadPreset?.tickedProjectRef
-      ? readProject(newThreadPreset.tickedProjectRef)
-      : null;
-    return project === null ? [] : [project];
-  });
-  const joinedProjectKeys = useJoinedProjectKeys();
+  const newThreadList = useNewThreadList(
+    props.openIntent?.kind === "new-thread-in" ? props.openIntent : null,
+    addProjectDraftId,
+  );
   const captureProjectOpen = () => {
     const draftId = addProjectDraftId;
     const request = Symbol();
@@ -716,25 +707,21 @@ function OpenCommandPaletteDialog(props: {
         : useComposerDraftStore.getState().getDraftSession(addProjectDraftId)?.group;
     return group ? handleNewThread(projectRef, { group }) : handleNewThread(projectRef);
   };
-  /** A project added while others are ticked joins them in the list instead of opening. */
-  const tickAddedProject = async (
-    projectRef: ScopedProjectRef,
-    project: EnvironmentProject | null,
-  ): Promise<boolean> => {
-    if (ticks.ticked.length === 0 && joiningThreadRef === null) return false;
-    const added = project ?? (await waitForProject(projectRef, 3_000).catch(() => null));
-    if (added === null) return false;
-    ticks.add(added);
-    for (let depth = viewStack.length; depth > 1; depth -= 1) popView();
-    return true;
+  const openPickedProject = async (project: EnvironmentProject) => {
+    if (await moveDraftToAddedProject(project, router.latestLocation.pathname)) return;
+    await openProjectNewThread(scopeProjectRef(project.environmentId, project.id));
   };
+  const tickAddedProject = (project: EnvironmentProject | ScopedProjectRef) =>
+    newThreadList.tickAdded(project, () => {
+      for (let depth = viewStack.length; depth > 1; depth -= 1) popView();
+    });
   const openSyncedProject = async (
     projectRef: ScopedProjectRef,
     project: EnvironmentProject | null,
     projectOpen: ReturnType<typeof captureProjectOpen>,
   ): Promise<void> => {
     if (!projectOpen.isCurrent()) return;
-    if (await tickAddedProject(projectRef, project)) return;
+    if (await tickAddedProject(project ?? projectRef)) return;
     if (project !== null && (await moveDraftToAddedProject(project, projectOpen.pathname))) return;
     if (router.latestLocation.pathname === projectOpen.pathname) {
       await openProjectNewThread(projectRef);
@@ -1119,11 +1106,7 @@ function OpenCommandPaletteDialog(props: {
     currentProjectId === null ? undefined : projectPickerEntries.find((entry) => entry.isPreferred);
   const openingOrderThreadItems = useOrderWhileOpen(
     buildNewThreadInProjectItems({
-      // A project that joins repositories starts its threads itself, from its conversation.
-      entries: projectPickerEntries.filter(
-        ({ targetProject }) =>
-          !joinedProjectKeys.has(`${targetProject.environmentId}:${targetProject.id}`),
-      ),
+      entries: newThreadList.pickable(projectPickerEntries),
       searchScope: "group",
       isScratch: (project) =>
         isScratchProject(project, scratchWorkspaceRootFor(project.environmentId)),
@@ -1133,18 +1116,10 @@ function OpenCommandPaletteDialog(props: {
       projectGroupByTargetKey,
       locationByEnvironmentId: projectEnvironmentLocationById,
       pin: projectPin,
-      tick: (project) =>
-        ticks.tickFor(
-          project,
-          project.displayName,
-          projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`)?.memberProjects,
-        ),
-      runProject: async (project) => {
-        if (await moveDraftToAddedProject(project, router.latestLocation.pathname)) return;
-        await openProjectNewThread(scopeProjectRef(project.environmentId, project.id));
-      },
+      tick: newThreadList.tickIn(projectGroupByTargetKey),
+      runProject: openPickedProject,
       noProject:
-        scratchTargetEnvironmentId === null || joiningThreadRef !== null
+        scratchTargetEnvironmentId === null || newThreadList.isForThread
           ? null
           : {
               title: gt`No project`,
@@ -1155,65 +1130,15 @@ function OpenCommandPaletteDialog(props: {
     rowOrderKey("new-thread-in"),
     true,
   );
-  const addedThreadItems = ticks.added.flatMap((project) => {
-    const value = `new-thread-in:${project.environmentId}:${project.id}`;
-    return openingOrderThreadItems.filter((item) => item.value === value);
-  });
   // Root search suggestions copy these numbers; the picker renumbers its shown rows below.
   const projectJumpItems = new Map(
     enumerateCommandPaletteItems(
       openingOrderThreadItems.filter((item) => item.value !== NEW_THREAD_NO_PROJECT_VALUE),
     ).map((item) => [item.value, item] as const),
   );
-  const projectThreadItems = [
-    ...addedThreadItems,
-    ...openingOrderThreadItems.filter((item) => !addedThreadItems.includes(item)),
-  ].map((entry) => {
-    const item = projectJumpItems.get(entry.value) ?? entry;
-    const { tick } = item;
-    return joiningThreadRef === null || !tick
-      ? item
-      : { ...item, keepOpen: true, run: async () => tick.toggle() };
-  });
-  const joinProjects = useJoinProjects();
-  const runOn = useRunOn(ticks.ticked, joiningThreadRef === null);
-  const [typedProjectName, setTypedProjectName] = useState<string | null>(null);
-  const [joinError, setJoinError] = useState<string | null>(null);
-  const [isJoining, setIsJoining] = useState(false);
-  const [firstTicked] = ticks.ticked;
-  const makesProject =
-    firstTicked !== undefined && (ticks.ticked.length > 1 || joiningThreadRef !== null);
-  const joinedName =
-    typedProjectName ??
-    joinedProjectName(
-      ticks.ticked.map((project) => project.title),
-      (name) =>
-        firstTicked !== undefined &&
-        isProjectNameTaken(runOn?.environmentId ?? firstTicked.environmentId, name),
-    );
-  const submitTicked = async () => {
-    if (firstTicked === undefined || isJoining) return;
-    if (!makesProject) {
-      setOpen(false);
-      if (await moveDraftToAddedProject(firstTicked, router.latestLocation.pathname)) return;
-      await openProjectNewThread(scopeProjectRef(firstTicked.environmentId, firstTicked.id));
-      return;
-    }
-    if (joinedName.trim() === "") return;
-    const closeProjectView = captureProjectViewClose();
-    setIsJoining(true);
-    setJoinError(null);
-    const error = await joinProjects({
-      projects: ticks.ticked,
-      name: joinedName.trim(),
-      environmentId: runOn?.environmentId,
-      draftId: addProjectDraftId,
-      threadRef: joiningThreadRef,
-    });
-    setIsJoining(false);
-    if (error === null) closeProjectView();
-    else setJoinError(error);
-  };
+  const projectThreadItems = newThreadList.arrange(
+    openingOrderThreadItems.map((item) => projectJumpItems.get(item.value) ?? item),
+  );
 
   const {
     threadItems: allThreadItems,
@@ -1349,9 +1274,12 @@ function OpenCommandPaletteDialog(props: {
     });
   };
 
-  const newProjectsRootFor = (environmentId: EnvironmentId | null): string | null =>
-    environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
-      ?.newProjectsRoot ?? null;
+  const newProjectsRootFor = (environmentId: EnvironmentId | null): string | null => {
+    const config = environments.find(
+      (environment) => environment.environmentId === environmentId,
+    )?.serverConfig;
+    return config?.newProjectDestination ?? config?.newProjectsRoot ?? null;
+  };
 
   const offeredProvidersFor = (environmentId: EnvironmentId | null) =>
     environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
@@ -1638,10 +1566,8 @@ function OpenCommandPaletteDialog(props: {
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
 
   if (projects.length > 0) {
-    const activeProjectTitle =
-      projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
-      currentProject?.title ??
-      null;
+    const preferredEntry = projectPickerEntries.find((entry) => entry.isPreferred);
+    const activeProjectTitle = preferredEntry?.group.displayName ?? currentProject?.title ?? null;
 
     if (activeProjectTitle) {
       actionItems.push({
@@ -1657,6 +1583,9 @@ function OpenCommandPaletteDialog(props: {
           </T>
         ),
         searchTitle: gt`New thread in ${{ project: activeProjectTitle }}`,
+        titleTrailingContent: (preferredEntry?.targetProject ?? currentProject)?.offline ? (
+          <ProjectOfflineLabel />
+        ) : null,
         icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
         shortcutCommand: "chat.newLocal",
         run: async () => {
@@ -1666,6 +1595,31 @@ function OpenCommandPaletteDialog(props: {
             defaultProjectRef,
             handleNewThread: (ref) => handleNewThread(readNewThreadProjectRef(ref)),
           });
+        },
+      });
+    }
+
+    if (
+      activeProjectTitle &&
+      contextualProjectRef !== null &&
+      serverConfigs.get(contextualProjectRef.environmentId)?.settings.captainsEnabled
+    ) {
+      actionItems.push({
+        kind: "action",
+        value: "action:new-captain",
+        searchTerms: ["new captain", "orchestrate", "delegate", "agents", "threads"],
+        title: (
+          <T>
+            New captain in{" "}
+            <bdi className="font-semibold">
+              <Var>{activeProjectTitle}</Var>
+            </bdi>
+          </T>
+        ),
+        searchTitle: gt`New captain in ${{ project: activeProjectTitle }}`,
+        icon: <ShipWheelIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await handleNewThread(readNewThreadProjectRef(contextualProjectRef), { captain: true });
         },
       });
     }
@@ -1986,34 +1940,19 @@ function OpenCommandPaletteDialog(props: {
   });
 
   if (newProjectEnvironmentOptions.length > 0) {
-    actionItems.push(
-      {
-        kind: "submenu",
-        value: "action:new-project",
-        searchTerms: [
-          "new project",
-          "create project",
-          "several repositories",
-          "multi repo",
-          "join",
-        ],
-        title: gt`New project from several repositories`,
-        icon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
-        addonIcon: <FolderGit2Icon className={ADDON_ICON_CLASS} />,
-        groups: [{ value: NEW_THREAD_IN_GROUP, label: gt`Projects`, items: projectThreadItems }],
+    const list = { value: NEW_THREAD_IN_GROUP, label: gt`Projects`, items: projectThreadItems };
+    actionItems.push(newJoinedProjectItem(gt, list));
+    actionItems.push({
+      kind: "action",
+      value: "action:new-repository",
+      searchTerms: ["new project", "create project", "empty", "repository", "repo", "git init"],
+      title: gt`New empty repository`,
+      icon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
+      keepOpen: true,
+      run: async () => {
+        openNewProjectFlow();
       },
-      {
-        kind: "action",
-        value: "action:new-repository",
-        searchTerms: ["new project", "create project", "empty", "repository", "repo", "git init"],
-        title: gt`New empty repository`,
-        icon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
-        keepOpen: true,
-        run: async () => {
-          openNewProjectFlow();
-        },
-      },
-    );
+    });
   }
 
   const addProjectAction: CommandPaletteActionItem = {
@@ -2291,14 +2230,12 @@ function OpenCommandPaletteDialog(props: {
         ? addProjectEntryGroups()
         : currentView?.groups[0]?.value === "environments"
           ? addProjectEnvironmentGroups
-          : isNewThreadView
+          : currentView?.groups[0]?.value === NEW_THREAD_IN_GROUP
             ? [
                 {
                   value: NEW_THREAD_IN_GROUP,
                   label: gt`Projects`,
-                  ...(ticks.ticked.length === 0
-                    ? {}
-                    : { labelDetail: gt`${{ count: ticks.ticked.length }} ticked` }),
+                  labelDetail: newThreadList.tickedLabel,
                   // Every project archived and no "No project" home leaves only adding one.
                   items: projectThreadItems.length > 0 ? projectThreadItems : [addProjectAction],
                 },
@@ -2516,9 +2453,7 @@ function OpenCommandPaletteDialog(props: {
       cwd,
     );
     if (existing) {
-      if (await tickAddedProject(scopeProjectRef(existing.environmentId, existing.id), existing)) {
-        return;
-      }
+      if (await tickAddedProject(existing)) return;
       // Adding an archived project's folder again brings the project back.
       if (existing.archivedAt != null) {
         void updateProject({
@@ -2972,7 +2907,7 @@ function OpenCommandPaletteDialog(props: {
       addProjectCloneFlow.environmentId,
       startResult.value.projectId,
     );
-    if (await tickAddedProject(projectRef, null)) return;
+    if (await tickAddedProject(projectRef)) return;
     if (palette.open) setOpen(false);
     const project = await waitForProject(
       projectRef,
@@ -3226,10 +3161,8 @@ function OpenCommandPaletteDialog(props: {
       ? gt`Choose a workspace folder`
       : newProjectFlow !== null
         ? gt`Project name`
-        : isNewThreadView && !isBrowsing
-          ? gt`Search projects`
-          : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
-            getCommandPaletteInputPlaceholder(paletteMode, messages));
+        : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
+          getCommandPaletteInputPlaceholder(paletteMode, messages));
   // The list New thread opens is a place of its own: Escape closes it, with nothing to go back to.
   const isNewThreadList =
     isNewThreadView && viewStack.length === 1 && props.openIntent?.kind === "new-thread-in";
@@ -3334,6 +3267,15 @@ function OpenCommandPaletteDialog(props: {
       })
     : undefined;
 
+  const submitNewThreadList = () =>
+    void newThreadList.submit({
+      openProject: async (project) => {
+        setOpen(false);
+        await openPickedProject(project);
+      },
+      captureClose: captureProjectViewClose,
+    });
+
   function isPrimaryModifierPressed(event: KeyboardEvent<HTMLInputElement>): boolean {
     return useMetaForMod ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   }
@@ -3373,16 +3315,17 @@ function OpenCommandPaletteDialog(props: {
         return;
       }
     }
-    // Global new-thread handlers ignore shortcuts while the palette is open.
+    // Global new-thread and thread action handlers ignore shortcuts while the palette is open.
     const isJump = threadJumpIndexFromCommand(command ?? "") !== null;
-    const isNewThread =
+    const runsListedItem =
       !event.nativeEvent.isComposing &&
       event.keyCode !== 229 &&
       (command === "chat.new" ||
         command === "chat.newLocal" ||
-        command === "chat.newWithoutProject");
+        command === "chat.newWithoutProject" ||
+        (command !== null && THREAD_ACTION_COMMANDS.has(command)));
     if (isJump && deferredQuery !== query) flushSync(() => setEnteredSearch(searchState));
-    const matchingItem = isJump || isNewThread ? findShortcutItem(command) : undefined;
+    const matchingItem = isJump || runsListedItem ? findShortcutItem(command) : undefined;
     if (isJump || matchingItem) {
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
       event.preventDefault();
@@ -3454,31 +3397,16 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    if (isNewThreadView && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-      const claimKey = () => {
-        // Base UI would otherwise also click the highlighted row.
-        (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
-        event.preventDefault();
-        event.stopPropagation();
-      };
-      if (event.key === "Enter" && isPrimaryModifierPressed(event) && firstTicked !== undefined) {
-        claimKey();
-        void submitTicked();
-        return;
-      }
-      // A space can start no project's name, so in an empty field it ticks, as in any list.
-      if (
-        (event.key === "Enter" && event.shiftKey) ||
-        (event.key === " " && query === "" && !event.metaKey && !event.ctrlKey && !event.altKey)
-      ) {
-        claimKey();
-        const item = findActiveItem(highlightedItemValue);
-        if (item?.kind === "action" && !event.repeat) item.tick?.toggle();
-        // The next name typed replaces this one.
-        event.currentTarget.select();
-        return;
-      }
-    }
+    if (
+      isNewThreadView &&
+      newThreadList.handleKey(event, {
+        query,
+        hasModifier: isPrimaryModifierPressed(event),
+        onSubmit: submitNewThreadList,
+        readItem: () => findActiveItem(highlightedItemValue),
+      })
+    )
+      return;
 
     const shouldSubmitBrowsePath =
       canSubmitBrowsePath &&
@@ -3828,48 +3756,21 @@ function OpenCommandPaletteDialog(props: {
     </span>
   ) : null;
 
-  const addTargetEnvironmentId = firstTicked?.environmentId ?? defaultAddProjectEnvironmentId;
+  const addToEnvironmentId = newThreadList.environmentId ?? defaultAddProjectEnvironmentId;
   const newThreadFooter =
-    !isNewThreadView || addTargetEnvironmentId === null ? undefined : (
+    !isNewThreadView || addToEnvironmentId === null ? undefined : (
       <NewThreadListFooter
-        name={makesProject ? joinedName : null}
-        onNameChange={(name) => {
-          setTypedProjectName(name);
-          setJoinError(null);
-        }}
-        runOn={
-          makesProject && runOn !== null
-            ? {
-                ...runOn,
-                onChange: (environmentId) => {
-                  runOn.onChange(environmentId);
-                  setJoinError(null);
-                },
-              }
-            : null
-        }
-        error={joinError}
-        submitLabel={
-          makesProject ? gt`New project from ${{ count: ticks.ticked.length }}` : gt`New thread`
-        }
-        submitShortcut={`${submitModifierLabel}${useMetaForMod ? "" : "+"}\u21b5`}
-        disabled={
-          firstTicked === undefined ||
-          isJoining ||
-          (makesProject && (joinedName.trim() === "" || runOn?.blocked === true))
-        }
-        onSubmit={() => void submitTicked()}
-        onChooseFolder={() => void startAddProjectBrowse(addTargetEnvironmentId, null)}
-        onClone={() => startAddProjectClone(addTargetEnvironmentId, "url")}
+        list={newThreadList}
+        onSubmit={submitNewThreadList}
+        onChooseFolder={() => void startAddProjectBrowse(addToEnvironmentId, null)}
+        onClone={() => startAddProjectClone(addToEnvironmentId, "url")}
         onNewRepository={
-          newProjectsRootFor(addTargetEnvironmentId) === null
+          newProjectsRootFor(addToEnvironmentId) === null
             ? undefined
-            : () => startNewProject(addTargetEnvironmentId, null)
+            : () => startNewProject(addToEnvironmentId, null)
         }
         onOtherMachine={
-          addProjectEntry.kind === "choose-environment" && firstTicked === undefined
-            ? openAddProjectFlow
-            : undefined
+          addProjectEntry.kind === "choose-environment" ? openAddProjectFlow : undefined
         }
       />
     );
@@ -3896,7 +3797,7 @@ function OpenCommandPaletteDialog(props: {
                     hasHighlightedBrowseItem,
                   })
                 : undefined,
-        placeholder: inputPlaceholder,
+        placeholder: isNewThreadView && !isBrowsing ? gt`Search projects` : inputPlaceholder,
         readOnly: isCloneStarting,
         "aria-describedby": inputAccessory ? submitButtonId : undefined,
         ...(isBrowsing ? { dir: "ltr" } : {}),

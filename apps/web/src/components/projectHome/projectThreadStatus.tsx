@@ -49,12 +49,6 @@ export function ProjectThreadIcon(props: { readonly thread: EnvironmentThreadShe
   );
 }
 
-/** The color that goes with the icon of a thread that waits for the user. */
-export const projectThreadToneClassName = (
-  gt: ReturnType<typeof useGT>,
-  thread: EnvironmentThreadShell,
-) => rowPresentation(gt, thread, resolveProjectThreadStage(thread))?.className;
-
 /** What the line that stands for a project's other threads says about them. */
 export function restThreadsLabel(
   gt: ReturnType<typeof useGT>,

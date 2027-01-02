@@ -14,6 +14,8 @@ import {
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
+  shouldCreateNewThreadInCurrentProject,
+  resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
   pinOrderKeyBetween,
@@ -610,6 +612,41 @@ describe("Working shelf (beta)", () => {
       expect(resolveSidebarDropVerb("active", "working")).toBeNull();
     });
 
+    it("moves only the dragged row beside captains, which list first whatever their keys", () => {
+      const captain = (key: string) => ({ ...row(key, "active"), captain: true as const });
+      const list = [
+        marker("pinned-divider"),
+        captain("one"),
+        captain("two"),
+        row("offline", "active"),
+        row("a", "active"),
+        marker("settled-header"),
+      ];
+      const keysById = new Map([
+        ["one", "t"],
+        ["two", "v"],
+        ["offline", "h"],
+        ["a", "m"],
+      ]);
+      const drop = (drag: string, over: string) => {
+        const plan = planSidebarThreadDrop({
+          activeKey: drag,
+          activeSection: "active",
+          target: resolveSidebarDropTarget(list, drag, over)!,
+          pinnedOrder: [],
+          activeOrder: [...keysById.keys()],
+          pinnedKeysById: new Map(),
+          activeKeysById: keysById,
+          reorderableKeys: new Set(["one", "two", "a"]),
+        });
+        return plan.kind === "move-active" ? plan.assignments : [];
+      };
+      expect(drop("one", "two")).toEqual([{ id: "one", orderKey: expect.any(String) }]);
+      expect(drop("one", "two")[0]!.orderKey > "v").toBe(true);
+      expect(drop("a", "offline")).toEqual([{ id: "a", orderKey: expect.any(String) }]);
+      expect(drop("a", "offline")[0]!.orderKey < "h").toBe(true);
+    });
+
     describe("thread groups", () => {
       const member = (key: string, group: string, hidden = false): SidebarListItem => ({
         kind: "thread",
@@ -1018,6 +1055,50 @@ describe("groupSidebarThreadsByProject", () => {
       { projectKey: "t3code", threads: ["a", "b"] },
       { projectKey: "fleet", threads: [] },
     ]);
+  });
+});
+
+describe("shouldCreateNewThreadInCurrentProject", () => {
+  it("opens the picker when several projects are open, or only archived ones exist", () => {
+    expect(shouldCreateNewThreadInCurrentProject(false, 2, 3)).toBe(false);
+    expect(shouldCreateNewThreadInCurrentProject(false, 0, 2)).toBe(false);
+    expect(shouldCreateNewThreadInCurrentProject(false, 1, 3)).toBe(true);
+    expect(shouldCreateNewThreadInCurrentProject(false, 0, 0)).toBe(true);
+    expect(shouldCreateNewThreadInCurrentProject(true, 0, 0)).toBe(false);
+  });
+});
+
+describe("resolveScopedNewThreadProjectRef", () => {
+  const local = { environmentId: "env-local", projectId: "api" };
+  const remote = { environmentId: "env-remote", projectId: "api-remote" };
+  const api = { environmentId: "env-local", id: "api", memberProjectRefs: [local, remote] };
+  const viewedWeb = { environmentId: "env-local", projectId: "web" };
+
+  it("starts in the one scoped project even while another project's thread is open", () => {
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: [api],
+        viewed: viewedWeb,
+      }),
+    ).toBe(local);
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: [api],
+        viewed: null,
+      }),
+    ).toBe(local);
+  });
+
+  it("keeps the viewed thread's environment when that thread is in the scoped project", () => {
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: [api],
+        viewed: { environmentId: "env-remote", projectId: "api-remote" },
+      }),
+    ).toBe(remote);
   });
 });
 

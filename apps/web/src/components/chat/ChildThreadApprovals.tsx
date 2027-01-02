@@ -25,13 +25,10 @@ import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 export function ChildApprovalBody({
   entry,
   staleNote,
-  actions,
 }: {
   entry: Pick<ChildThreadApproval, "thread" | "approval">;
   /** What to do when the session that asked is gone. */
   staleNote?: ReactNode;
-  /** Stands after the answers. */
-  actions?: ReactNode;
 }) {
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
@@ -92,7 +89,6 @@ export function ChildApprovalBody({
             return result;
           }}
         />
-        {actions}
       </div>
       {error !== null ? (
         <p role="alert" className="mt-2 text-destructive">

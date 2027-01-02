@@ -18,7 +18,6 @@ import {
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import { memo, useState } from "react";
@@ -145,8 +144,6 @@ export function ThreadRepositoryRows(props: {
   readonly taskFolder: TaskFolder | null;
   /** False when the thread reaches no tracked repository: it lists only what it changed. */
   readonly reachesTracked: boolean;
-  /** The repositories and folders someone added to the project. */
-  readonly added: ReadonlyArray<ProjectTrackedFolder>;
   readonly onTaskFolderChange: () => void;
   /** Says so when no repository is listed, instead of leaving the section blank. */
   readonly explainsEmpty: boolean;
@@ -170,7 +167,6 @@ export function ThreadRepositoryRows(props: {
   const sections = threadRepositorySections({
     changed: structure === null ? [] : threadChangedRepositories(structure.projection),
     pinned,
-    added: props.added,
     threadCwd: props.threadCwd,
     showAll,
     taskFolder,

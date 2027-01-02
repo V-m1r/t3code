@@ -1,8 +1,4 @@
-import { isPickableProjectMember } from "@t3tools/client-runtime/state/project-grouping";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
-import { joinsRepositories } from "@t3tools/shared/projectHome";
 import { useGT } from "gt-react";
-import { useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { CheckboxMark } from "../ui/checkbox";
@@ -17,60 +13,8 @@ export interface ProjectTick {
   readonly toggle: () => void;
 }
 
-/** The repositories ticked in the New thread list. Two or more make a new project. */
-export function useProjectTicks(initial: () => ReadonlyArray<EnvironmentProject>) {
-  const [ticked, setTicked] = useState(initial);
-  const [added, setAdded] = useState<ReadonlyArray<EnvironmentProject>>([]);
-  const machine = ticked[0]?.environmentId ?? null;
-  const tickFor = (
-    target: EnvironmentProject,
-    name: string,
-    members: ReadonlyArray<EnvironmentProject> = [target],
-  ): ProjectTick | null => {
-    // A project that already joins repositories is not one of them.
-    if (joinsRepositories(target)) return null;
-    const project =
-      machine === null || target.environmentId === machine
-        ? target
-        : members.find(
-            (member) => member.environmentId === machine && isPickableProjectMember(member),
-          );
-    const isTicked = project !== undefined && ticked.some((entry) => entry.id === project.id);
-    return {
-      name,
-      ticked: isTicked,
-      elsewhere: project === undefined,
-      toggle: () => {
-        if (project === undefined) return;
-        setTicked((current) =>
-          current.some((entry) => entry.id === project.id)
-            ? current.filter((entry) => entry.id !== project.id)
-            : [...current, project],
-        );
-      },
-    };
-  };
-  return {
-    ticked,
-    tickFor,
-    /** Added from this list, latest first. The list starts with them, so they are in sight. */
-    added,
-    /** After its own machine's ones: a project from another machine cannot join them. */
-    add: (project: EnvironmentProject) => {
-      setAdded((current) => [project, ...current.filter((entry) => entry.id !== project.id)]);
-      setTicked((current) =>
-        current.some(
-          (entry) => entry.id === project.id || entry.environmentId !== project.environmentId,
-        )
-          ? current
-          : [...current, project],
-      );
-    },
-  };
-}
-
 /** Its own click target in front of a row: the rest of the row still opens a thread at once. */
-export function ProjectTickBox(props: { readonly tick: ProjectTick }) {
+function ProjectTickBox(props: { readonly tick: ProjectTick }) {
   const { tick } = props;
   const gt = useGT();
   const label = tick.elsewhere
@@ -109,5 +53,28 @@ export function ProjectTickBox(props: { readonly tick: ProjectTick }) {
     >
       <CheckboxMark checked={tick.ticked} />
     </SharedTooltipTrigger>
+  );
+}
+
+/** In front of a palette row: nothing in most lists, and the space of a box where others have one. */
+export function ProjectTickSlot({ tick }: { readonly tick: ProjectTick | null | undefined }) {
+  if (tick === undefined) return null;
+  return tick === null ? (
+    <span aria-hidden className="size-4 shrink-0" />
+  ) : (
+    <ProjectTickBox tick={tick} />
+  );
+}
+
+/** A palette heading with something said at the end of its line, such as how many are ticked. */
+export function HeadingWithDetail(props: {
+  readonly label: string;
+  readonly detail: string | undefined;
+}) {
+  return (
+    <span className="flex justify-between gap-2">
+      {props.label}
+      {props.detail === undefined ? null : <span className="font-normal">{props.detail}</span>}
+    </span>
   );
 }

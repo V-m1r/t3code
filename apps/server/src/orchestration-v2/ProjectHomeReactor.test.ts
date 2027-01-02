@@ -46,12 +46,16 @@ import {
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 import * as LaunchNotices from "../mcp/LaunchNotices.ts";
+import { hearsBack } from "../mcp/projectHomeNotices.ts";
 import * as ProjectMoveStore from "../peer/handoff/ProjectMoveStore.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { PeerTransportFailure } from "../peer/PeerMcpClient.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import * as CaptainReplyReactor from "./CaptainReplyReactor.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectHomeReactor from "./ProjectHomeReactor.ts";
+import { syncProjectHomes } from "./projectHomeRole.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -62,19 +66,23 @@ const login = ThreadId.make("thread:login");
 const other = ThreadId.make("thread:other");
 
 const provideServer = Effect.provide(
-  McpToolkitSupport.makeMcpTestBaseLayer({
-    name: "project-home-reactor",
-    adapterRegistry: ProviderAdapterRegistry.layerSingle(
-      McpToolkitSupport.makeScriptedProviderAdapter({
-        instanceId: TEST_PROVIDER_INSTANCE_ID,
-        driver: TEST_PROVIDER_DRIVER,
-        model: TEST_MODEL_SELECTION.model,
-        cwd: process.cwd(),
-        capabilities: CodexProviderCapabilities,
-        turns: [],
+  OrchestrationEventStore.layer.pipe(
+    Layer.provideMerge(
+      McpToolkitSupport.makeMcpTestBaseLayer({
+        name: "project-home-reactor",
+        adapterRegistry: ProviderAdapterRegistry.layerSingle(
+          McpToolkitSupport.makeScriptedProviderAdapter({
+            instanceId: TEST_PROVIDER_INSTANCE_ID,
+            driver: TEST_PROVIDER_DRIVER,
+            model: TEST_MODEL_SELECTION.model,
+            cwd: process.cwd(),
+            capabilities: CodexProviderCapabilities,
+            turns: [],
+          }),
+        ),
       }),
     ),
-  }),
+  ),
 );
 
 const makeHub = Effect.gen(function* () {
@@ -126,6 +134,11 @@ const makeHub = Effect.gen(function* () {
     payload: { projectId, homeThreadId: homeId, updatedAt: event.occurredAt },
   });
 
+  yield* syncProjectHomes(threads);
+  const replies = yield* CaptainReplyReactor.CaptainReplyReactor.pipe(
+    Effect.provide(CaptainReplyReactor.layer),
+  );
+
   let ordinal = 0;
   const begin = Effect.fnUntraced(function* (
     threadId: ThreadId,
@@ -159,11 +172,34 @@ const makeHub = Effect.gen(function* () {
     status: "completed" | "failed" | "cancelled" = "completed",
   ) {
     const now = yield* DateTime.now;
+    const ended = runEvent(
+      `ended:${run.id}`,
+      "run.updated",
+      { ...run, status, completedAt: now },
+      now,
+    );
+    yield* sink.write({ events: [ended] });
+    yield* replies.handle(ended);
+  });
+  /** A whole turn of the main thread that ends with these words. */
+  const says = Effect.fnUntraced(function* (id: string, text: string) {
+    const run = yield* begin(homeId, id);
+    const now = yield* DateTime.now;
     yield* sink.write({
       events: [
-        runEvent(`ended:${run.id}`, "run.updated", { ...run, status, completedAt: now }, now),
+        messageUpdatedEvent(
+          `says:${id}`,
+          makeMessage(homeId, MessageId.make(`reply:${id}`), now, {
+            role: "assistant",
+            runId: run.id,
+            text,
+            streaming: false,
+          }),
+        ),
       ],
     });
+    yield* end(run);
+    return yield* threads.getThreadShell(homeId);
   });
   const request = Effect.fnUntraced(function* (
     threadId: ThreadId,
@@ -232,6 +268,8 @@ const makeHub = Effect.gen(function* () {
       Scope.provide(scope),
     );
     yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+    // It reads from where the log stands once it runs, so let it get there.
+    yield* TestClock.adjust("1 millis");
     return { stop: Scope.close(scope, Exit.void) };
   });
   const startReactor = startReactorWith();
@@ -301,6 +339,7 @@ const makeHub = Effect.gen(function* () {
     heard,
     heardAfterCheck,
     request,
+    says,
     sink,
     giveHomeAway,
     startReactor,
@@ -418,10 +457,7 @@ it.effect("a thread that waits a minute on the user is told once, also across re
     yield* TestClock.adjust("30 seconds");
     yield* hub.request(login, "quick", { ...quick, status: "resolved" });
     yield* hub.request(login, "question");
-    // Told together with the question, which was open first.
-    yield* TestClock.adjust("10 seconds");
-    yield* hub.request(login, "approval", { kind: "command" });
-    yield* TestClock.adjust("20 seconds");
+    yield* TestClock.adjust("30 seconds");
     expect(yield* hub.heardAfterCheck(0)).toEqual([]);
     yield* first.stop;
 
@@ -431,66 +467,32 @@ it.effect("a thread that waits a minute on the user is told once, also across re
     yield* second.stop;
 
     yield* hub.startReactor;
-    yield* hub.request(other, "permission", { kind: "command" });
     yield* TestClock.adjust("1 minute");
-    expect(yield* hub.heard(3)).toEqual([
-      'Thread "Other" failed',
-      'Thread "Fix login" has a question',
-      'Thread "Other" needs approval',
-    ]);
+    expect(yield* hub.heardAfterCheck(2)).toEqual(['Thread "Fix login" has a question']);
   }).pipe(Effect.scoped, provideServer),
 );
 
-it.effect("a login, secret or link card is told after a minute, without what the card says", () =>
+it.effect("what only the user can settle wakes nobody: its card is above the message box", () =>
   Effect.gen(function* () {
     const hub = yield* makeHub;
-    const first = yield* hub.startReactor;
-    const card = Effect.fnUntraced(function* (
-      threadId: ThreadId,
-      id: string,
-      secretStatus: "pending" | "saved" = "pending",
-    ) {
-      const run = yield* hub.begin(threadId, `${id}:${secretStatus}`);
-      yield* hub.sink.write({
-        events: [
-          turnItemUpdatedEvent(
-            `${id}:${secretStatus}:card`,
-            makeTurnItem(threadId, TurnItemId.make(id), yield* DateTime.now, {
-              type: "secret_request",
-              runId: run.id,
-              status: secretStatus === "pending" ? "waiting" : "completed",
-              label: "LEAK label",
-              reason: "LEAK reason",
-              placeholder: "LEAK placeholder",
-              url: "https://leak.example/LEAK",
-              fields: [{ name: "LEAK", label: "LEAK field" }],
-              secretStatus,
-            }),
-          ),
-        ],
-      });
-    });
-    yield* card(login, "token");
-    yield* card(other, "quick");
-    yield* TestClock.adjust("30 seconds");
-    yield* card(other, "quick", "saved");
-    yield* TestClock.adjust("30 seconds");
-    expect(yield* hub.heardAfterCheck(1)).toEqual(['Thread "Fix login" needs a login or secret']);
-    const { messages } = yield* hub.threads.getThreadRecords(homeId, ["messages"]);
-    expect(JSON.stringify(messages)).not.toContain("LEAK");
-    expect(messages[0]?.text).toContain("never ask for it here");
-
-    // A sign-in the agent started in the background, and a link card open across a restart.
-    const signIn = ThreadId.make("thread:sign-in");
-    const linking = ThreadId.make("thread:linking");
-    yield* hub.addThread(signIn, { title: "Deploy" });
-    yield* hub.addThread(linking, { title: "Move" });
+    yield* hub.startReactor;
+    yield* hub.request(login, "permission", { kind: "command" });
     const now = yield* DateTime.now;
     yield* hub.sink.write({
       events: [
+        turnItemUpdatedEvent(
+          "card",
+          makeTurnItem(login, TurnItemId.make("token"), now, {
+            type: "secret_request",
+            status: "waiting",
+            label: "Token",
+            reason: "To deploy",
+            secretStatus: "pending",
+          }),
+        ),
         providerThreadUpdatedEvent(
           "sign-in",
-          makeProviderThread(signIn, ProviderThreadId.make("provider:sign-in"), now, {
+          makeProviderThread(login, ProviderThreadId.make("provider:sign-in"), now, {
             pendingBackgroundTasks: [
               { taskId: "device-login", kind: "command", awaited: true, needsUserAction: true },
             ],
@@ -498,25 +500,8 @@ it.effect("a login, secret or link card is told after a minute, without what the
         ),
       ],
     });
-    yield* TestClock.adjust("1 minute");
-    expect((yield* hub.heard(3)).at(-1)).toBe('Thread "Deploy" needs the user to finish a step');
-    yield* hub.sink.write({
-      events: [
-        turnItemUpdatedEvent(
-          "link",
-          makeTurnItem(linking, TurnItemId.make("link"), yield* DateTime.now, {
-            type: "link_request",
-            status: "waiting",
-            reason: "LEAK reason",
-            linkStatus: "pending",
-          }),
-        ),
-      ],
-    });
-    yield* first.stop;
-    yield* TestClock.adjust("1 minute");
-    yield* hub.startReactor;
-    expect((yield* hub.heard(4)).at(-1)).toBe('Thread "Move" needs a machine linked');
+    yield* TestClock.adjust("10 minutes");
+    expect(yield* hub.heardAfterCheck(0)).toEqual([]);
   }).pipe(Effect.scoped, provideServer),
 );
 
@@ -550,8 +535,7 @@ it.effect("news the home says nothing about leaves its last report as the unread
   Effect.gen(function* () {
     const hub = yield* makeHub;
     yield* hub.startReactor;
-    const report = yield* hub.begin(homeId, "report");
-    yield* hub.end(report);
+    yield* hub.says("report", "**Login fixed**\n\nIt is up for review.");
     const reportedAt = yield* DateTime.now;
     const turns = Effect.fnUntraced(function* (count: number) {
       yield* hub.heard(count);
@@ -614,8 +598,8 @@ it.effect("a home on another machine hears once, however long that one is away",
     expect(yield* Queue.size(told)).toBe(0);
     // A restart in between still knows what it owes.
     yield* first.stop;
-    yield* hub.startReactorWith(call);
     yield* Queue.clear(attempts);
+    yield* hub.startReactorWith(call);
     yield* Queue.take(attempts);
     yield* Ref.set(there, "moving");
     yield* TestClock.adjust("30 hours");
@@ -800,7 +784,7 @@ it.effect("the home hears about a thread it started in another project, also wha
       senderThreadId: homeId,
     });
     const notice = { environmentId: null, threadId: started, projectId: plain, runId: run.id };
-    yield* notices.watch({ ...notice, link: null, callerId: homeId }, false);
+    yield* notices.watch({ ...notice, link: null, callerId: homeId });
     yield* hub.end(yield* hub.begin(unrelated, "unrelated"), "failed");
     yield* hub.end(run);
     expect(yield* hub.heardAfterCheck(2)).toEqual([
@@ -832,7 +816,7 @@ it.effect("the home hears about a thread it started on a linked machine, also wh
       };
       // The service first follows what an earlier server left, which is nothing here.
       yield* TestClock.adjust("1 second");
-      yield* notices.watch({ ...notice, callerId: homeId }, false);
+      yield* notices.watch({ ...notice, callerId: homeId });
       yield* hub.heard(1);
       yield* TestClock.adjust("1 second");
       yield* TestClock.adjust("1 second");
@@ -841,7 +825,9 @@ it.effect("the home hears about a thread it started on a linked machine, also wh
         "Launched thread completed",
       ]);
       // A thread that runs no project is told only when it asked to be.
-      yield* notices.watch({ ...notice, callerId: other }, false);
+      const callers = yield* Effect.forEach([homeId, other], hub.threads.getThreadShell);
+      expect(callers.map((caller) => hearsBack({}, caller))).toEqual([true, false]);
+      expect(hearsBack({ notifyOnCompletion: true }, callers[1])).toBe(true);
     }).pipe(
       Effect.provide(
         LaunchNotices.layer.pipe(
@@ -866,26 +852,8 @@ it.effect("the home hears about a thread it started on a linked machine, also wh
 it.effect("the sidebar keeps the status of the last report through answers to the user", () =>
   Effect.gen(function* () {
     const hub = yield* makeHub;
-    const says = Effect.fnUntraced(function* (id: string, text: string) {
-      yield* TestClock.adjust("1 minute");
-      const run = yield* hub.begin(homeId, id);
-      const now = yield* DateTime.now;
-      yield* hub.sink.write({
-        events: [
-          messageUpdatedEvent(
-            `says:${id}`,
-            makeMessage(homeId, MessageId.make(`reply:${id}`), now, {
-              role: "assistant",
-              runId: run.id,
-              text,
-              streaming: false,
-            }),
-          ),
-        ],
-      });
-      yield* hub.end(run);
-      return (yield* hub.threads.getThreadShell(homeId))?.latestVisibleMessage?.text;
-    });
+    const says = (id: string, text: string) =>
+      hub.says(id, text).pipe(Effect.map((shell) => shell?.captain?.status));
     expect(yield* says("plain", "Started the search fix.")).toBe("Started the search fix.");
     const status = "Search fixed, waiting on CI";
     expect(yield* says("report", `**${status}**\n\nThe fix is up.`)).toBe(status);
@@ -893,5 +861,8 @@ it.effect("the sidebar keeps the status of the last report through answers to th
     // Claude Code can press a silent turn for words, which are no status either.
     expect(yield* says("filler", "Nothing to add here.")).toBe(status);
     expect(yield* says("merged", "**Search merged.** It is on main.")).toBe("Search merged.");
+    // A client that does not know captains finds it where it was.
+    const shell = yield* hub.threads.getThreadShell(homeId);
+    expect(shell?.latestVisibleMessage?.text).toBe("Search merged.");
   }).pipe(Effect.scoped, provideServer),
 );

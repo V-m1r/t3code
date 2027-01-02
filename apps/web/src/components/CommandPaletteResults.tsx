@@ -27,7 +27,7 @@ import {
   CommandShortcut,
 } from "./ui/command";
 import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
-import { ProjectTickBox } from "./projectHome/ProjectTicks";
+import { HeadingWithDetail, ProjectTickSlot } from "./projectHome/ProjectTicks";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { Spinner } from "./ui/spinner";
 import { SearchMatchHintLine, ThreadSearchMatchExcerpt } from "./ThreadSearchMatch";
@@ -185,12 +185,7 @@ export function CommandPaletteVirtualizedResults(props: CommandPaletteVirtualize
           row.kind === "label" ? (
             <div className={row.first ? undefined : "pt-1.5"}>
               <CommandListHeading>
-                <span className="flex justify-between gap-2">
-                  {row.label}
-                  {row.detail === undefined ? null : (
-                    <span className="font-normal">{row.detail}</span>
-                  )}
-                </span>
+                <HeadingWithDetail label={row.label} detail={row.detail} />
               </CommandListHeading>
             </div>
           ) : row.itemIndex === null ? (
@@ -316,8 +311,8 @@ function CommandPaletteResultContent({
           {inlineDescription ? (
             <span
               className={cn(
-                "min-w-0 text-muted-foreground/70 text-xs",
-                hasTrailingLine ? "flex flex-1" : "max-w-[45%] shrink-0 truncate",
+                "min-w-0 max-w-[45%] shrink-0 truncate text-muted-foreground/70 text-xs",
+                hasTrailingLine && "flex max-w-none flex-1 text-clip",
               )}
               dir={
                 typeof inlineDescription === "string" ? textDirection(inlineDescription) : undefined
@@ -393,11 +388,7 @@ const CommandPaletteResultRow = memo(function CommandPaletteResultRow(props: {
         props.onExecuteItem(props.item);
       }}
     >
-      {tick === undefined ? null : tick === null ? (
-        <span aria-hidden className="size-4 shrink-0" />
-      ) : (
-        <ProjectTickBox tick={tick} />
-      )}
+      <ProjectTickSlot tick={tick} />
       <CommandPaletteResultContent item={props.item} />
       {props.item.titleTrailingContent}
       {props.isPending ? (

@@ -1,8 +1,10 @@
 import {
   CommandId,
   type EnvironmentId,
+  MessageId,
   type ProjectId,
   type RunId,
+  type RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
@@ -14,11 +16,9 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ThreadShell,
-  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
 import { ProjectCopies, type ProjectCopy } from "@t3tools/contracts/project";
-import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -46,9 +46,10 @@ import * as ProjectMoveStore from "../peer/handoff/ProjectMoveStore.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { isPeerTransportFailure } from "../peer/PeerMcpClient.ts";
 import { answerIt } from "../peer/remoteQuestion.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as EventSink from "./EventSink.ts";
-import { projectHomeNoticeId } from "./NotificationMailbox.ts";
+import { syncProjectHomes } from "./projectHomeRole.ts";
 import { cancelledBeforeStart, runOutcome } from "./RestartBackgroundNote.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
@@ -103,55 +104,12 @@ class ProjectHomeAwayError extends Schema.TaggedError<ProjectHomeAwayError>()(
 
 const decodeCopies = Schema.decodeUnknownOption(Schema.fromJsonString(ProjectCopies));
 
-const isApproval = Schema.is(ProviderRequestKind);
-const waitsOnUser = (request: OrchestrationV2RuntimeRequest) =>
-  request.status === "pending" && (request.kind === "user_input" || isApproval(request.kind));
-
-const CARD_TYPES = ["secret_request", "link_request"] as const;
-const isWaitingCard = (
-  item: OrchestrationV2TurnItem,
-): item is Extract<OrchestrationV2TurnItem, { type: (typeof CARD_TYPES)[number] }> =>
-  (item.type === "secret_request" || item.type === "link_request") && item.status === "waiting";
-
-/** What only the user can do, in the thread itself. Nothing here comes from the card. */
-const USER_STEPS = {
-  approval: { summary: "needs approval", waitsFor: "the user's approval" },
-  secret_request: {
-    summary: "needs a login or secret",
-    waitsFor: "the user to sign in or enter a secret",
-  },
-  link_request: { summary: "needs a machine linked", waitsFor: "the user to link a machine" },
-  background: {
-    summary: "needs the user to finish a step",
-    waitsFor: "a step only the user can finish, such as a sign-in",
-  },
-} as const;
-
-/** The waits an event may have opened; what is still open is read once they are due. */
-function waitsBegunBy(
-  event: OrchestrationV2DomainEvent,
-): ReadonlyArray<{ readonly id: string; readonly since: DateTime.Utc }> {
-  if (event.type === "runtime-request.updated")
-    return waitsOnUser(event.payload)
-      ? [{ id: event.payload.id, since: event.payload.createdAt }]
-      : [];
-  if (event.type === "turn-item.updated")
-    return isWaitingCard(event.payload)
-      ? [{ id: event.payload.id, since: event.payload.startedAt ?? event.occurredAt }]
-      : [];
-  if (event.type !== "provider-thread.updated") return [];
-  return (event.payload.pendingBackgroundTasks ?? []).flatMap((task) =>
-    task.needsUserAction === true
-      ? [{ id: backgroundWaitId(event.threadId, task.taskId), since: event.occurredAt }]
-      : [],
-  );
-}
-
-interface Wait {
-  readonly id: string;
-  readonly since: DateTime.Utc;
-  readonly need: "question" | keyof typeof USER_STEPS;
-}
+/**
+ * Of what a thread needs from the user only a question is news: the main thread may know the answer.
+ * The user sees the rest, such as an approval or a sign-in, above its message box.
+ */
+const isOpenQuestion = (request: OrchestrationV2RuntimeRequest) =>
+  request.status === "pending" && request.kind === "user_input";
 
 const isPullRequestWake = ({ notification }: OrchestrationV2ConversationMessage) =>
   notification?.source.kind === "monitor" && notification.source.pullRequest !== undefined;
@@ -168,8 +126,6 @@ const awaitsChecks = (thread: OrchestrationV2ThreadShell | null) =>
       source !== "stack-dismissed" &&
       (snapshot === null || snapshot.state === "open"),
   ) === true;
-
-const backgroundWaitId = (threadId: ThreadId, taskId: string) => `${threadId}:${taskId}`;
 
 function startedBy(message: OrchestrationV2ConversationMessage, homeId: ThreadId) {
   if (message.senderThreadId === homeId) return "You";
@@ -209,7 +165,7 @@ export const projectHomeNotice = (input: {
     type: "message.dispatch",
     commandId: CommandId.make(`server:project-home:${key}`),
     threadId: input.homeId,
-    messageId: projectHomeNoticeId(key),
+    messageId: MessageId.make(`message:project-home:${key}`),
     text: input.text,
     notification: {
       source: {
@@ -246,6 +202,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const peers = yield* PeerForwarding.PeerForwarding;
   const moves = yield* ProjectMoveStore.ProjectMoveStore;
+  const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
   const environmentId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -533,64 +490,12 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** Everything the thread waits on the user for, the oldest first. */
-  const openWaits = Effect.fnUntraced(function* (thread: OrchestrationV2ThreadShell) {
-    const { providerThreads, runtimeRequests, turnItems } = yield* threads.getThreadRecords(
-      thread.id,
-      ["runtimeRequests", "turnItems", "providerThreads"],
-      {
-        runtimeRequestStatuses: ["pending"],
-        turnItemTypes: CARD_TYPES,
-        turnItemStatuses: ["waiting"],
-        providerThreadsWithPendingBackgroundTasksOnly: true,
-      },
-    );
-    // A link card outlives its run, until the user writes again or a later run ends.
-    const movedOnAt = [
-      thread.latestUserAuthoredMessageAt,
-      thread.latestRunCompletedAt == null ? null : thread.latestRunRequestedAt,
-    ];
-    const waits: ReadonlyArray<Wait> = [
-      ...runtimeRequests.filter(waitsOnUser).map((request) => ({
-        id: request.id,
-        since: request.createdAt,
-        need: request.kind === "user_input" ? ("question" as const) : ("approval" as const),
-      })),
-      ...turnItems.filter(isWaitingCard).flatMap((card) => {
-        const since = card.startedAt ?? card.updatedAt;
-        return card.type === "link_request" &&
-          movedOnAt.some((at) => at != null && DateTime.isGreaterThan(at, since))
-          ? []
-          : [{ id: card.id, since, need: card.type }];
-      }),
-      ...providerThreads.flatMap(({ pendingBackgroundTasks, updatedAt }) =>
-        (pendingBackgroundTasks ?? []).flatMap((task) =>
-          task.needsUserAction !== true
-            ? []
-            : [
-                {
-                  id: backgroundWaitId(thread.id, task.taskId),
-                  since:
-                    task.needsUserActionAt === undefined
-                      ? updatedAt
-                      : DateTime.makeUnsafe(task.needsUserActionAt),
-                  need: "background" as const,
-                },
-              ],
-        ),
-      ),
-    ];
-    return waits.toSorted(
-      (left, right) => DateTime.Order(left.since, right.since) || (left.id < right.id ? -1 : 1),
-    );
-  });
-
-  const reportWaiting = Effect.fn("ProjectHomeReactor.reportWaiting")(function* (
+  const reportQuestion = Effect.fn("ProjectHomeReactor.reportQuestion")(function* (
     threadId: ThreadId,
-    waitId: string,
+    requestId: RuntimeRequestId,
     since: DateTime.Utc,
   ) {
-    const key = `request:${waitId}`;
+    const key = `request:${requestId}`;
     if (yield* threads.hasReceipt(CommandId.make(`server:project-home:${key}`))) return;
     yield* sleepUntil(DateTime.addDuration(since, WAITING));
     const place = yield* homeOf(threadId);
@@ -605,28 +510,28 @@ const make = Effect.gen(function* () {
       isDelegatedAppThread(thread)
     )
       return;
-    // An earlier wait that is still open already told the home that this thread waits.
-    const [oldest] = yield* openWaits(thread);
-    if (oldest?.id !== waitId) return;
-    const link = formatThreadLink({ environmentId, threadId }, thread.title);
-    const step = oldest.need === "question" ? undefined : USER_STEPS[oldest.need];
-    const there = place.linked === undefined ? "" : ` environmentId ${environmentId}`;
+    const { runtimeRequests } = yield* threads.getThreadRecords(threadId, ["runtimeRequests"], {
+      runtimeRequestStatuses: ["pending"],
+    });
+    // An earlier question that is still open already told the home that this thread waits.
+    const [oldest] = runtimeRequests
+      .filter(isOpenQuestion)
+      .toSorted(
+        (left, right) =>
+          DateTime.Order(left.createdAt, right.createdAt) || (left.id < right.id ? -1 : 1),
+      );
+    if (oldest?.id !== requestId) return;
+    const asks = `Thread ${formatThreadLink({ environmentId, threadId }, thread.title)} is waiting for an answer.`;
     yield* tell({
       place,
       key,
       threadId,
       text:
-        step === undefined
-          ? place.linked === undefined
-            ? `Thread ${link} is waiting for an answer.\nRead the question with t3_pending_request action read, threadId ${threadId}, requestId ${waitId}. Answer it with action respond if the user already told you the answer; otherwise ask the user, then answer it. If it is no longer pending, someone answered it.`
-            : `Thread ${link} is waiting for an answer.\n${answerIt(environmentId, threadId, waitId)}`
-          : `Thread ${link} is waiting for ${step.waitsFor}.\n${
-              oldest.need === "background"
-                ? "Only the user can do this, in that thread. Send them there and never ask for it here."
-                : "Only the user can do this. They see it above the message box here, so end the turn there without writing, even if asked for a visible response, and never ask for it here."
-            } To see what it is for, read it with t3_thread_read threadId ${threadId}${there}.`,
+        place.linked === undefined
+          ? `${asks}\nRead the question with t3_pending_request action read, threadId ${threadId}, requestId ${requestId}. Answer it with action respond if the user already told you the answer; otherwise ask the user, then answer it. If it is no longer pending, someone answered it.`
+          : `${asks}\n${answerIt(environmentId, threadId, requestId)}`,
       outcome: "updated",
-      summary: `Thread "${reportLabel(thread.title) ?? threadId}" ${step?.summary ?? "has a question"}`,
+      summary: `Thread "${reportLabel(thread.title) ?? threadId}" has a question`,
     });
   });
 
@@ -669,9 +574,9 @@ const make = Effect.gen(function* () {
             Effect.ignoreCause({ log: true }),
           ),
         );
-      const forkWaiting = (threadId: ThreadId, waitId: string, since: DateTime.Utc) =>
-        FiberMap.run(reports, `request:${waitId}`, { onlyIfMissing: true })(
-          untilTold(threadId, reportWaiting(threadId, waitId, since)),
+      const forkQuestion = (threadId: ThreadId, requestId: RuntimeRequestId, since: DateTime.Utc) =>
+        FiberMap.run(reports, `request:${requestId}`, { onlyIfMissing: true })(
+          untilTold(threadId, reportQuestion(threadId, requestId, since)),
         );
 
       // Runs for every domain event; most events return before any work is needed.
@@ -702,9 +607,9 @@ const make = Effect.gen(function* () {
             yield* Deferred.succeed(changed, undefined);
             return;
           }
-          const waits = waitsBegunBy(event);
-          if (waits.length === 0 || (yield* homeOf(event.threadId)) === undefined) return;
-          for (const { id, since } of waits) yield* forkWaiting(event.threadId, id, since);
+          if (event.type !== "runtime-request.updated" || !isOpenQuestion(event.payload)) return;
+          if ((yield* homeOf(event.threadId)) === undefined) return;
+          yield* forkQuestion(event.threadId, event.payload.id, event.payload.createdAt);
         },
         (effect, event) =>
           effect.pipe(
@@ -729,44 +634,25 @@ const make = Effect.gen(function* () {
           LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = report.run_id
         `;
         const waiting = yield* sql<{
-          readonly waitId: string;
+          readonly requestId: RuntimeRequestId;
           readonly threadId: ThreadId;
           readonly since: string;
         }>`
-          WITH told AS (
-            SELECT thread.thread_id
-            FROM projection_projects AS project
-            JOIN orchestration_v2_projection_threads AS thread
-              ON thread.project_id = project.project_id
-            WHERE (project.home_thread_id IS NOT NULL OR project.copies_json <> '[]')
-              AND project.deleted_at IS NULL
-              AND thread.deleted_at IS NULL AND thread.archived_at IS NULL
-            UNION
-            SELECT thread.thread_id
-            FROM orchestration_v2_projection_threads AS thread
-            JOIN projection_projects AS launcher
-              ON launcher.home_thread_id = json_extract(thread.payload_json, '$.launchedFrom.threadId')
-            WHERE thread.deleted_at IS NULL AND thread.archived_at IS NULL
-          )
-          SELECT request.runtime_request_id AS "waitId", request.thread_id AS "threadId",
+          SELECT request.runtime_request_id AS "requestId", request.thread_id AS "threadId",
             request.created_at AS since
-          FROM told
-          JOIN orchestration_v2_projection_runtime_requests AS request
-            ON request.thread_id = told.thread_id AND request.status = 'pending'
-          UNION ALL
-          SELECT card.turn_item_id, card.thread_id,
-            COALESCE(json_extract(card.payload_json, '$.startedAt'), card.updated_at)
-          FROM told
-          JOIN orchestration_v2_projection_turn_items AS card
-            ON card.thread_id = told.thread_id AND card.status = 'waiting'
-            AND ${sql.in("card.type", CARD_TYPES)}
+          FROM orchestration_v2_projection_runtime_requests AS request
+          JOIN orchestration_v2_projection_threads AS thread
+            ON thread.thread_id = request.thread_id
+            AND thread.deleted_at IS NULL AND thread.archived_at IS NULL
+          WHERE request.status = 'pending' AND request.kind = 'user_input'
         `;
         for (const { runId, status, threadId } of owed) {
           if (status === null || ThreadManagement.isTerminalRunStatus(status))
             yield* forkRun(threadId, runId);
         }
-        for (const { since, threadId, waitId } of waiting) {
-          yield* forkWaiting(threadId, waitId, DateTime.makeUnsafe(since));
+        for (const { requestId, since, threadId } of waiting) {
+          if ((yield* homeOf(threadId)) !== undefined)
+            yield* forkQuestion(threadId, requestId, DateTime.makeUnsafe(since));
         }
       });
 
@@ -782,11 +668,38 @@ const make = Effect.gen(function* () {
           ),
           Effect.retry(retryBackoff),
           Effect.flatMap((afterSequence) =>
-            // Cards are turn items.
-            Stream.runForEach(threads.streamReactorEvents("withTurnItems", afterSequence), handle),
+            Stream.runForEach(threads.streamReactorEvents("lifecycle", afterSequence), handle),
           ),
           Effect.catchCause((cause) =>
             Effect.logWarning("project home event stream failed", { cause }),
+          ),
+        ),
+      );
+
+      const syncRoles = syncProjectHomes(threads).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Keeping the main threads of projects captains failed", { cause }),
+        ),
+      );
+      yield* forkParked(
+        Effect.gen(function* () {
+          const afterSequence = yield* applicationEvents.latestApplicationSequence;
+          yield* syncRoles;
+          yield* applicationEvents
+            .streamProjectedApplicationEvents({
+              afterSequence,
+              filter: (stored) =>
+                "aggregateKind" in stored &&
+                (stored.type === "project.deleted" ||
+                  (stored.type === "project.meta-updated" &&
+                    stored.payload.homeThreadId !== undefined)),
+              project: ({ sequence }) => ({ sequence }),
+            })
+            .pipe(Stream.runForEach(() => syncRoles));
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Following the main threads of projects failed", { cause }),
           ),
         ),
       );

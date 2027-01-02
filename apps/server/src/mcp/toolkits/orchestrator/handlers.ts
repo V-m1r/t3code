@@ -1,14 +1,7 @@
-import {
-  OrchestratorMcpFailure,
-  type OrchestratorMcpThreadListInput,
-} from "@t3tools/contracts/orchestratorMcp";
-import type { Project } from "@t3tools/contracts/project";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { threadsElsewhere } from "./projectThreadsElsewhere.ts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-
-import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as ProjectService from "../../../project/ProjectService.ts";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -23,77 +16,14 @@ import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 // A linked machine with Thread groups on answers with groups; this machine's setting still decides.
-const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
+export const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) =>
+  thread;
 
 const UNMATCHED_WAIT_CODES = {
   finished: "task_not_found_finished",
   never_listed: "task_not_found_never_listed",
   foreground_subagent: "task_owned_by_foreground_subagent",
 } as const;
-
-/**
- * A project's hub sees its threads on every machine in one list. Each other machine has a few
- * seconds: one that is asleep must not hold up what is known here.
- */
-const threadsElsewhere = Effect.fn("mcp.threadsElsewhere")(function* (
-  scope: McpInvocationContext.McpInvocationScope,
-  input: OrchestratorMcpThreadListInput,
-) {
-  const callerId = scope.thread?.threadId;
-  if (
-    callerId === undefined ||
-    input.projectId !== undefined ||
-    input.allProjects === true ||
-    input.clientRequestId !== undefined ||
-    (input.cursor ?? 0) > 0
-  )
-    return [];
-  const threads = yield* ThreadManagement.ThreadManagementService;
-  const projects = yield* ProjectService.ProjectService;
-  const caller = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));
-  const project =
-    caller === null
-      ? undefined
-      : Option.getOrUndefined(
-          yield* projects
-            .getById(caller.projectId)
-            .pipe(Effect.orElseSucceed(() => Option.none<Project>())),
-        );
-  if (project?.homeThreadId !== callerId) return [];
-  const forwarding = yield* PeerForwarding.PeerForwarding;
-  return yield* Effect.forEach(
-    project.copies ?? [],
-    ({ environmentId, label, projectId }) =>
-      forwarding
-        .call(scope, OrchestratorToolkit.tools.t3_thread_list, environmentId, {
-          ...input,
-          projectId,
-        })
-        .pipe(
-          Effect.timeoutOption("5 seconds"),
-          Effect.result,
-          Effect.map((read) => {
-            const listed =
-              read._tag === "Success" ? Option.getOrUndefined(read.success) : undefined;
-            const row = { environmentId, label, projectId };
-            if (listed === undefined) {
-              return { ...row, threads: [], problem: `${label} is not answering right now.` };
-            }
-            return {
-              ...row,
-              threads: listed.threads
-                // Those that moved here are in the list already.
-                .filter((thread) => thread.movedTo === undefined)
-                .map((thread) => {
-                  const shown = OrchestratorMcpService.threadListRowFor(scope, projectId, thread);
-                  return scope.threadGroups === true ? shown : withoutGroup(shown);
-                }),
-            };
-          }),
-        ),
-    { concurrency: 4 },
-  );
-});
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -311,7 +241,13 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
-        return yield* remote.followUp(scope, environmentId, input, sent);
+        const { captainClaimId: _, ...recorded } = yield* remote.followUp(
+          scope,
+          environmentId,
+          input,
+          sent,
+        );
+        return recorded;
       }),
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>

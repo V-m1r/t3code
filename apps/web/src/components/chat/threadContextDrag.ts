@@ -42,6 +42,8 @@ export interface ThreadContextDragGhost {
   readonly count: number;
   /** What a drop here does, or why it does nothing. */
   readonly note?: { readonly text: string; readonly refused: boolean };
+  /** What a drop here does, when that is not adding the threads to a message. */
+  readonly action?: string;
 }
 
 let ghost: ThreadContextDragGhost | null = null;

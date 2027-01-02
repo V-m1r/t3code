@@ -98,3 +98,20 @@ export const answerClaudeHomeEdit = Effect.fn("answerClaudeHomeEdit")(function* 
     },
   };
 });
+
+/** How a main thread's edit in Codex is answered without the user; undefined asks them as usual. */
+export const codexHomeEditDecision = Effect.fnUntraced(function* (
+  policy: ProviderAdapterRuntimePolicy,
+  kinds:
+    | Readonly<Record<string, { readonly type: string; readonly move_path?: string | null }>>
+    | undefined,
+) {
+  if (!isProjectHome(policy)) return undefined;
+  const files = Object.entries(kinds ?? {}).flatMap(([file, change]) =>
+    change.type === "update" && change.move_path ? [file, change.move_path] : [file],
+  );
+  if (files.length === 0 || (yield* isRefusedHomeEdit(policy, files))) return "decline" as const;
+  return policy.runtimeMode === "full-access" && policy.approvalPolicy === undefined
+    ? ("accept" as const)
+    : undefined;
+});

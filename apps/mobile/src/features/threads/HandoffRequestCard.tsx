@@ -3,7 +3,6 @@ import {
   HANDOFF_LINK_DEFAULT_ACCESS,
   handoffLinkCandidates,
   handoffRequestDisplay,
-  handoffRequestWording,
   type HandoffRequestItem,
   handoffRequestTarget,
 } from "@t3tools/client-runtime/handoff-request";
@@ -19,7 +18,7 @@ import { AuthAccessWriteScope, type AuthMcpClientAccess } from "@t3tools/contrac
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as Result from "effect/Result";
-import { T, useGT, useMessages } from "gt-react-native";
+import { T, msg, useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { View, type ColorValue } from "react-native";
 
@@ -39,6 +38,7 @@ import { threadHasQueuedMessages, useQueuedThreadKeys } from "../../state/use-th
 import { useHandoffProject } from "./useHandoffProject";
 import { LINK_ACCESS_CHOICES } from "./LinkRequestCard";
 
+const TITLE = msg("Move this thread");
 const LOCK_SYMBOL: AppSymbolName = { ios: "lock", android: "lock" };
 
 /** An agent's ask to move its thread: the user picks the machine and moves it, or declines. */
@@ -60,7 +60,7 @@ export function HandoffRequestCard(props: {
     <View className="mb-3 min-h-9 flex-row items-center gap-2 px-1">
       <SymbolView name={icon} size={13} tintColor={props.iconColor} type="monochrome" />
       <Text className="flex-1 font-sans text-sm text-foreground-muted" numberOfLines={2}>
-        {handoffRequestWording(item, m).title} · {display.label}
+        {m(TITLE)} · {display.label}
       </Text>
     </View>
   );
@@ -88,11 +88,7 @@ function PendingHandoffRequest(props: {
     reportDefect: false,
   });
   const [picked, setPicked] = useState<EnvironmentId | null>(null);
-  const [pickedAccess, setAccess] = useState<AuthMcpClientAccess>(HANDOFF_LINK_DEFAULT_ACCESS);
-  // A project's threads would stop for approvals nobody sees over a link with less.
-  const movesProject = item.move !== undefined;
-  const access = movesProject ? "full-access" : pickedAccess;
-  const wording = handoffRequestWording(item, m);
+  const [access, setAccess] = useState<AuthMcpClientAccess>(HANDOFF_LINK_DEFAULT_ACCESS);
   const [busy, setBusy] = useState<"move" | "decline" | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Two taps can land before a re-render; this guard is synchronous.
@@ -208,7 +204,9 @@ function PendingHandoffRequest(props: {
   return (
     <View className="mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4">
       <View className="gap-1">
-        <Text className="font-t3-bold text-base text-foreground">{wording.question}</Text>
+        <Text className="font-t3-bold text-base text-foreground">
+          <T>Move this thread to another machine?</T>
+        </Text>
         <Text className="font-sans text-xs text-foreground-muted">
           {outboxWaiting
             ? gt`A message is still waiting to send from this device. Send or discard it first.`
@@ -216,7 +214,7 @@ function PendingHandoffRequest(props: {
               ? (targets.error ?? gt`Asking linked machines…`)
               : options.length === 0 && linkable.length === 0
                 ? gt`This machine has no linked machines.`
-                : wording.detail}
+                : gt`It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.`}
         </Text>
       </View>
       {error !== null ? (
@@ -263,11 +261,7 @@ function PendingHandoffRequest(props: {
           {gt`This device may not create a link on ${{ machine: pickedLinkable.label }}. Link it from Settings on a device that can.`}
         </Text>
       ) : null}
-      {toLink !== undefined && movesProject ? (
-        <Text className="font-sans text-xs text-foreground-muted">
-          {gt`This links the two machines. From then on, agents here can work on ${{ machine: toLink.label }} with full access.`}
-        </Text>
-      ) : toLink !== undefined ? (
+      {toLink !== undefined ? (
         <>
           <Text className="font-sans text-xs text-foreground-muted">
             {gt`This machine is not linked to ${{ machine: toLink.label }} yet. Moving the thread links them first, with a code this device creates there. Choose what agents here may do there.`}

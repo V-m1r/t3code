@@ -2,6 +2,7 @@ import { T, useGT } from "gt-react";
 import { FolderGit2Icon, FolderPlusIcon, LinkIcon, MonitorIcon, PlusIcon } from "lucide-react";
 import { useId } from "react";
 
+import { isMacPlatform } from "../../lib/utils";
 import { useEnvironmentMachines } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { Button } from "../ui/button";
@@ -9,6 +10,7 @@ import { Input } from "../ui/input";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import type { NewThreadList } from "./useNewThreadList";
 import type { RunOn } from "./useRunOn";
 
 function RunOnField({ runOn }: { readonly runOn: RunOn }) {
@@ -62,15 +64,7 @@ function RunOnField({ runOn }: { readonly runOn: RunOn }) {
 
 /** Under the New thread list: ways to add a project, and what the ticked ones become. */
 export function NewThreadListFooter(props: {
-  /** The new project's name; null while the ticked ones make a thread. */
-  readonly name: string | null;
-  readonly onNameChange: (name: string) => void;
-  /** Set with several machines that can run it. */
-  readonly runOn: RunOn | null;
-  readonly error: string | null;
-  readonly submitLabel: string;
-  readonly submitShortcut: string;
-  readonly disabled: boolean;
+  readonly list: NewThreadList;
   readonly onSubmit: () => void;
   readonly onChooseFolder: () => void;
   readonly onClone: () => void;
@@ -79,11 +73,12 @@ export function NewThreadListFooter(props: {
   /** Set with several machines: the entries above add to the current one. */
   readonly onOtherMachine: (() => void) | undefined;
 }) {
+  const { list } = props;
   const gt = useGT();
   const nameId = useId();
   return (
     <>
-      {props.name === null ? null : (
+      {list.name === null ? null : (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-foreground/[0.07] px-4 py-3">
           <label htmlFor={nameId} className="min-w-20 shrink-0 text-xs text-muted-foreground">
             <T>Project name</T>
@@ -93,22 +88,22 @@ export function NewThreadListFooter(props: {
               id={nameId}
               size="sm"
               autoComplete="off"
-              value={props.name}
-              aria-invalid={props.error === null ? undefined : true}
-              onChange={(event) => props.onNameChange(event.currentTarget.value)}
+              value={list.name}
+              aria-invalid={list.error === null ? undefined : true}
+              onChange={(event) => list.changeName(event.currentTarget.value)}
               onFocus={(event) => event.currentTarget.select()}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
                 event.preventDefault();
                 event.stopPropagation();
-                if (!props.disabled) props.onSubmit();
+                if (!list.isSubmitDisabled) props.onSubmit();
               }}
             />
           </div>
-          {props.runOn === null ? null : <RunOnField runOn={props.runOn} />}
-          {props.error === null ? null : (
+          {list.runOn === null ? null : <RunOnField runOn={list.runOn} />}
+          {list.error === null ? null : (
             <p role="alert" className="w-full text-xs text-destructive-foreground">
-              {props.error}
+              {list.error}
             </p>
           )}
         </div>
@@ -137,7 +132,7 @@ export function NewThreadListFooter(props: {
                 {gt`New empty repository…`}
               </MenuItem>
             )}
-            {props.onOtherMachine === undefined ? null : (
+            {props.onOtherMachine === undefined || list.tickedCount > 0 ? null : (
               <>
                 <MenuSeparator />
                 <MenuItem onClick={props.onOtherMachine}>
@@ -148,10 +143,10 @@ export function NewThreadListFooter(props: {
             )}
           </MenuPopup>
         </Menu>
-        <Button size="sm" disabled={props.disabled} onClick={props.onSubmit}>
-          {props.submitLabel}
+        <Button size="sm" disabled={list.isSubmitDisabled} onClick={props.onSubmit}>
+          {list.submitLabel}
           <Kbd variant="on-primary" className="-me-1">
-            {props.submitShortcut}
+            {isMacPlatform(navigator.platform) ? "\u2318\u21b5" : "Ctrl+\u21b5"}
           </Kbd>
         </Button>
       </div>

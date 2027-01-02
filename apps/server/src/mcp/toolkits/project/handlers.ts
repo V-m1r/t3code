@@ -9,7 +9,6 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   linkOriginIsFenced,
-  type OrchestrationV2MovedFrom,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -27,8 +26,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
-import { projectHomeNotice } from "../../../orchestration-v2/ProjectHomeReactor.ts";
-import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
@@ -39,15 +36,13 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
-import * as ProjectCopies from "../../../project/ProjectCopies.ts";
-import * as ProjectSetupScriptRunner from "../../../project/ProjectSetupScriptRunner.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
-import { replaceHiddenModel } from "@t3tools/shared/listedModels";
+import { firstListedModel, replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
   resolveProjectFileBackedSetting,
@@ -61,6 +56,7 @@ import {
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
 import * as LaunchNotices from "../../LaunchNotices.ts";
+import { hearsBack } from "../../projectHomeNotices.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
@@ -76,6 +72,7 @@ import {
   unavailable,
 } from "../../threadAccess.ts";
 import { ThreadToolkit } from "../thread/tools.ts";
+import { arrivingInProject, receiveProject, reportToProject } from "./projectMoveHandlers.ts";
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
@@ -213,38 +210,6 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
   if (branch.length === 0) return yield* unreadable;
   return { type: "worktree" as const, baseRef: branch };
 });
-
-const requireLinkedCaller = Effect.flatMap(McpInvocationContext.McpInvocationContext, (scope) =>
-  scope.client?.linked === true
-    ? Effect.void
-    : Effect.fail(
-        new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: "Only a linked environment can call this.",
-        }),
-      ),
-);
-
-/** What an agent that arrived with its work cannot see by itself. */
-const arrivalNotes = (input: {
-  readonly setsUp: boolean;
-  readonly renamed: NonNullable<OrchestrationV2MovedFrom["renamedBranches"]>;
-  readonly withoutEnvFile: ReadonlyArray<string>;
-}) =>
-  [
-    ...input.renamed.map(
-      ({ repository, branch, renamedTo }) =>
-        `In ${repository} your work is on the branch ${renamedTo}: ${branch} has other work on this machine, which was left as it is. Do not merge or overwrite either without the user.`,
-    ),
-    input.setsUp
-      ? "The project's setup script runs in a terminal of this thread."
-      : "Dependencies are not installed in these checkouts.",
-    ...(input.withoutEnvFile.length === 0
-      ? []
-      : [
-          `There is no .env file on this machine for ${input.withoutEnvFile.join(", ")}. Say so if something needs one.`,
-        ]),
-  ].join("\n");
 
 const access = Effect.gen(function* () {
   yield* readCaller();
@@ -616,11 +581,9 @@ const launchesThread = McpToolAccess.startsThreads(
         caller?.modelSelection ??
         (models
           ? resolveNewThreadModelSelection({
-              defaultSelection: replaceHiddenModel(
-                models,
-                projectId,
-                models.settings.defaultModelSelection,
-              ),
+              defaultSelection:
+                replaceHiddenModel(models, projectId, models.settings.defaultModelSelection) ??
+                firstListedModel(models, projectId, null),
               fallbackSelection: replaceHiddenModel(
                 models,
                 projectId,
@@ -649,8 +612,12 @@ const launchesThread = McpToolAccess.startsThreads(
               cwd,
             )
           : resolvedSelection;
+      // A task delegated over a link does have a parent: `runtimeMode` is already that thread's
+      // mode, capped by the link's access.
       let startedRuntimeMode =
-        projectDefaults !== undefined && input.runtimeMode === undefined
+        projectDefaults !== undefined &&
+        input.runtimeMode === undefined &&
+        (linkOrigin === undefined || input.delegatedFrom === undefined)
           ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
               Effect.orElseSucceed(() => runtimeMode),
             )
@@ -740,21 +707,24 @@ const launchesThread = McpToolAccess.startsThreads(
           return unavailable();
         }),
       );
+      if (input.clientRequestId !== undefined && result.replayedDifferentMessage) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `clientRequestId ${input.clientRequestId} was already used for a different message. Use a new clientRequestId to launch another thread.`,
+        });
+      }
       const thread = result.projection.thread;
-      const run = result.projection.runs.find((run) => run.userMessageId === messageId);
+      const run = ThreadLaunch.initialRun(result, messageId);
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
-      if (caller !== undefined && run !== undefined)
-        yield* (yield* LaunchNotices.LaunchNotices).watch(
-          {
-            callerId: caller.id,
-            environmentId: null,
-            threadId: thread.id,
-            projectId: thread.projectId,
-            runId: run.id,
-            link: link ?? null,
-          },
-          input.notifyOnCompletion === true,
-        );
+      if (hearsBack(input, caller) && caller !== undefined && run !== undefined)
+        yield* (yield* LaunchNotices.LaunchNotices).watch({
+          callerId: caller.id,
+          environmentId: null,
+          threadId: thread.id,
+          projectId: thread.projectId,
+          runId: run.id,
+          link: link ?? null,
+        });
       return withOutsideNext(scope, {
         threadId: thread.id,
         link,
@@ -775,18 +745,15 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       Effect.gen(function* () {
         const { scope, threads, caller } = yield* loadCaller();
         const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-        if (caller !== undefined && launched.runId !== null)
-          yield* (yield* LaunchNotices.LaunchNotices).watch(
-            {
-              callerId: caller.id,
-              environmentId,
-              threadId: launched.threadId,
-              projectId: launched.projectId,
-              runId: launched.runId,
-              link: launched.link ?? null,
-            },
-            input.notifyOnCompletion === true,
-          );
+        if (hearsBack(input, caller) && caller !== undefined && launched.runId !== null)
+          yield* (yield* LaunchNotices.LaunchNotices).watch({
+            callerId: caller.id,
+            environmentId,
+            threadId: launched.threadId,
+            projectId: launched.projectId,
+            runId: launched.runId,
+            link: launched.link ?? null,
+          });
         if (caller === undefined || Option.isNone(forwarding))
           return withOutsideNext(scope, launched, environmentId);
         // The machine there refuses while its Thread groups is off, and an older one has no such tool.
@@ -843,30 +810,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "A bundle lands in a new worktree; omit worktreePath.",
           });
-        const { repositories, home, files } = input;
-        if (
-          repositories !== undefined &&
-          (input.bundle !== undefined ||
-            input.worktreePath !== undefined ||
-            input.subagentBranches !== undefined ||
-            home === true)
-        )
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message:
-              "repositories bring their own bundles and branches into a new folder; pass them alone.",
-          });
-        if (home !== true && (files !== undefined || input.projectMove !== undefined))
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "Only a project's main thread brings its folder's files.",
-          });
-        // The main thread gives orders to every other one, so a limited link may not send it.
-        if (home === true && scope.client.access !== "full-access")
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: "A project's main thread moves only over a link with full access.",
-          });
+        const arrival = yield* arrivingInProject({
+          input,
+          project,
+          client: scope.client,
+          fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
+          uploadOwner,
+          scripts: withSavedProjectSettings.pipe(Effect.map((saved) => saved(project).scripts)),
+        });
         const worktreePath =
           input.worktreePath === undefined
             ? undefined
@@ -897,100 +848,21 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           supportedRuntimeModes: provider?.supportedRuntimeModes,
         });
         const imports = yield* ThreadImportService.ThreadImportService;
-        const copies = yield* ProjectCopies.ProjectCopies;
         const bundle = input.bundle;
-        const fenced = linkOrigin !== undefined && linkOriginIsFenced(linkOrigin);
-        const machine =
-          input.projectMove?.from.label ??
-          project.copies?.find((copy) => copy.environmentId === input.source.environmentId)
-            ?.label ??
-          scope.client.label;
-        const homeRefusal = (error: ProjectCopies.ProjectCopiesError) =>
-          new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
         const workspace =
-          home === true
-            ? () =>
-                Effect.gen(function* () {
-                  // Asked before the thread exists: a refusal later would leave two of them.
-                  yield* copies.mayTakeHome(projectId).pipe(Effect.mapError(homeRefusal));
-                  if (files !== undefined)
-                    yield* handoffs.applyProjectFiles({
-                      projectId,
-                      uploadOwner,
-                      machine,
-                      attachmentId: files,
-                    });
-                  return { worktreePath: null, branch: null, undo: Effect.void };
-                })
-            : repositories !== undefined
-              ? () =>
-                  handoffs.applyRepositories({
-                    projectId,
-                    handoffId: input.source.handoffId,
-                    fenced,
-                    machine,
-                    repositories,
-                    uploadOwner,
-                  })
-              : bundle === undefined
-                ? scratch
-                : () =>
-                    handoffs.applyBundle({
-                      projectId,
-                      repoRoot: project.workspaceRoot,
-                      handoffId: input.source.handoffId,
-                      fenced,
-                      bundle,
-                      subagentBranches: input.subagentBranches,
-                      uploadOwner,
-                    });
-        const setsUp =
-          repositories !== undefined &&
-          !fenced &&
-          (yield* withSavedProjectSettings)(project).scripts.some(
-            (script) => script.runOnWorktreeCreate,
-          );
-        const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
-        const threads = yield* ThreadManagement.ThreadManagementService;
-        const onLanded = Effect.fn("mcp.threadImport.onLanded")(function* (
-          threadId: ThreadId,
-          created: boolean,
-        ) {
-          if (home === true)
-            yield* copies
-              .takeHome({ projectId, threadId, from: input.source.environmentId })
-              .pipe(Effect.mapError(homeRefusal));
-          if (!setsUp || !created) return;
-          // As a launch does, in a terminal of the thread. Its agent need not wait for it.
-          const shell = yield* threads
-            .getThreadShell(threadId)
-            .pipe(Effect.orElseSucceed(() => null));
-          if (shell?.worktreePath == null) return;
-          yield* setupScripts
-            .runForThread({
-              threadId,
-              projectId,
-              projectCwd: project.workspaceRoot,
-              worktreePath: shell.worktreePath,
-            })
-            .pipe(Effect.ignoreCause({ log: true }));
-        });
-        const notes = Effect.fn("mcp.threadImport.notes")(function* (
-          movedFrom: OrchestrationV2MovedFrom,
-        ) {
-          if (repositories === undefined) return "";
-          return arrivalNotes({
-            setsUp,
-            renamed: movedFrom.renamedBranches ?? [],
-            withoutEnvFile: (yield* copies.repositories(project)).flatMap(
-              ({ key, name, hasEnvFile }) =>
-                !hasEnvFile &&
-                repositories.some((sent) => sent.key === key && sent.hasEnvFile === true)
-                  ? [name]
-                  : [],
-            ),
-          });
-        });
+          arrival.workspace ??
+          (bundle === undefined
+            ? scratch
+            : () =>
+                handoffs.applyBundle({
+                  projectId,
+                  repoRoot: project.workspaceRoot,
+                  handoffId: input.source.handoffId,
+                  fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
+                  bundle,
+                  subagentBranches: input.subagentBranches,
+                  uploadOwner,
+                }));
         // A moved thread keeps its group only where Thread groups is on.
         const { group, ...moved } = input;
         return yield* imports
@@ -1003,8 +875,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             interactionMode,
             linkOrigin,
             ...(workspace === undefined ? {} : { workspace }),
-            onLanded,
-            notes,
+            onLanded: arrival.onLanded,
+            notes: arrival.notes,
           })
           .pipe(
             Effect.mapError(
@@ -1023,80 +895,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     // A moved thread carries the link that moved it, like a launch.
     "stamped",
   ),
-  t3_project_receive: McpToolAccess.writesEnvironment(
-    (input) =>
-      Effect.gen(function* () {
-        yield* requireLinkedCaller;
-        const copies = yield* ProjectCopies.ProjectCopies;
-        return yield* copies.destination(input).pipe(
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message: error.message,
-              }),
-          ),
-        );
-      }),
-    { linkedCallers: "allowed" },
-  ),
-  t3_project_report: McpToolAccess.writesEnvironment(
-    (input) =>
-      Effect.gen(function* () {
-        yield* requireLinkedCaller;
-        const projects = yield* Project.ProjectService;
-        const threads = yield* ThreadManagement.ThreadManagementService;
-        const project = Option.getOrUndefined(
-          yield* projects.getById(input.projectId).pipe(Effect.mapError(unavailable)),
-        );
-        if (
-          project?.copies?.some(
-            (copy) =>
-              copy.environmentId === input.from.environmentId &&
-              copy.projectId === input.from.projectId,
-          ) !== true
-        )
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "This machine has no copy of that project.",
-          });
-        if (project.homeThreadId == null) return { told: false };
-        const home = yield* threads
-          .getThreadShell(project.homeThreadId)
-          .pipe(Effect.mapError(unavailable));
-        if (
-          home === null ||
-          home.deletedAt !== null ||
-          home.archivedAt !== null ||
-          home.handoff?.state === "departing" ||
-          home.handoff?.state === "departed"
-        )
-          return { told: false };
-        const { notice, progress } = input;
-        const shown =
-          progress === undefined
-            ? undefined
-            : (yield* threads.getThreadRecords(home.id, []).pipe(Effect.mapError(unavailable)))
-                .thread.projectMove;
-        // What was sent before the news that it is over can arrive after it.
-        const isLate = shown?.moveId === progress?.moveId && shown?.state === "finished";
-        if (progress !== undefined && !isLate)
-          yield* threads
-            .dispatch({
-              type: "project-move.progress",
-              commandId: yield* newCommandId(),
-              threadId: home.id,
-              progress,
-            })
-            .pipe(Effect.mapError(unavailable));
-        if (notice !== undefined)
-          yield* threads
-            .dispatch(projectHomeNotice({ ...notice, homeId: home.id, from: input.from }))
-            .pipe(Effect.mapError(unavailable));
-        return { told: true };
-      }),
-    { linkedCallers: "allowed" },
-  ),
+  t3_project_receive: McpToolAccess.writesEnvironment(receiveProject, { linkedCallers: "allowed" }),
+  t3_project_report: McpToolAccess.writesEnvironment(reportToProject, { linkedCallers: "allowed" }),
   t3_project_list: McpToolAccess.afterForwarding(
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
@@ -1151,6 +951,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           const created = yield* folders
             .createNamedProject({
               name: input.title,
+              useProjectsFolder: true,
               ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
             })
             .pipe(

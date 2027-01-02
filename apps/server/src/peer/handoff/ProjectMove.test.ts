@@ -12,7 +12,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProjectMoveRecord, ProjectMoveStartInput } from "@t3tools/contracts/projectMove";
-import { buildProjectInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { buildProjectInstructions } from "@t3tools/provider-core/server/projectInstructions";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -989,9 +989,14 @@ describe.concurrent("a thread that does not make it", () => {
           ({ messages }) =>
             messages.filter((message) => message.text === "AND_THEN_THAT").length === 2,
         );
+        // In the order of their turns: the projection lists one that waits after those that started.
+        const turnOf = new Map(goesOn.runs.map((run) => [run.id, run.ordinal]));
         const heard = goesOn.messages
-          .filter((message) => message.role === "user" && message.runId !== null)
-          .map((message) => message.text);
+          .flatMap(({ role, runId, text }) =>
+            role === "user" && runId !== null ? [{ text, turn: turnOf.get(runId)! }] : [],
+          )
+          .sort((left, right) => left.turn - right.turn)
+          .map(({ text }) => text);
         expect(heard[0]).toBe("LONG_JOB please");
         expect(heard.at(-3)).toContain("stays here: Its branch is protected there. Continue.");
         expect(heard.slice(-2)).toEqual(["AND_THEN_THIS", "AND_THEN_THAT"]);
